@@ -978,11 +978,17 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 	// TODO: per-workspace template config is the right long-term home for
 	// these. For now we honour env-level defaults so an operator can
 	// stand up the desktop path without per-workspace plumbing.
+	// Intentionally NOT embedding a password in the .rdp file on Phase 1.
+	// 'clear password:s:' leaks plain text on disk, and 'password 51:b:'
+	// requires DPAPI encryption with the *user's Windows session key* —
+	// which we can't compute server-side. mstsc prompts for the password
+	// on first connect; the user can tick "Remember me" so the OS stores
+	// it locally going forward. Switching to vTPM-VSC or smart-card auth
+	// eliminates this UX wart entirely.
 	vmUser := strings.TrimSpace(os.Getenv("OKLAVIER_DEFAULT_VM_USER"))
 	if vmUser == "" {
 		vmUser = "user"
 	}
-	vmPassword := os.Getenv("OKLAVIER_DEFAULT_VM_PASSWORD")
 
 	// Microsoft .rdp file format. Order matters loosely; mstsc parses
 	// line-by-line, "key:type:value" where type is 's' (string) or 'i'
@@ -1014,11 +1020,11 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 	w("disable cursor setting:i:0")
 	w("bitmapcachepersistenable:i:1")
 	w(fmt.Sprintf("username:s:%s", vmUser))
-	// Send the password as-is for the MVP; a follow-up commit DPAPI-encrypts
-	// it on a per-user key (mstsc supports "password 51:b:<hex blob>").
-	w(fmt.Sprintf("clear password:s:%s", vmPassword))
+	// No password embedded — mstsc prompts on first connect (see note
+	// above the vmUser declaration). prompt for credentials must stay
+	// at the default '1' so the prompt actually shows.
 	w("authentication level:i:2")
-	w("prompt for credentials:i:0")
+	w("prompt for credentials:i:1")
 	w("negotiate security layer:i:1")
 	w("remoteapplicationmode:i:0")
 	w("alternate shell:s:")
