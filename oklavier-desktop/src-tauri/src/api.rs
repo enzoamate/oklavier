@@ -41,7 +41,9 @@ async fn send_with_token(
 ) -> Result<reqwest::Response, String> {
     let cfg = AppConfig::load();
     let url = format!("{}{}", cfg.api_base, path);
-    let mut req = reqwest::Client::new().request(method, &url).bearer_auth(token);
+    let mut req = reqwest::Client::new()
+        .request(method, &url)
+        .bearer_auth(token);
     if let Some(b) = body {
         req = req.json(b);
     }
@@ -57,8 +59,7 @@ async fn authed<T: for<'de> Deserialize<'de>>(
     path: &str,
     body: Option<Value>,
 ) -> Result<T, String> {
-    let mut token = auth::read_token("access_token")
-        .map_err(|_| "not logged in".to_string())?;
+    let mut token = auth::read_token("access_token").map_err(|_| "not logged in".to_string())?;
 
     for attempt in 0..2 {
         let resp = send_with_token(method.clone(), path, body.as_ref(), &token).await?;
@@ -140,8 +141,7 @@ pub async fn destroy_session(session_id: String) -> Result<(), String> {
 /// body as a string.
 pub async fn fetch_rdp(session_id: &str) -> Result<String, String> {
     let path = format!("/api/sessions/{session_id}/rdp");
-    let mut token = auth::read_token("access_token")
-        .map_err(|_| "not logged in".to_string())?;
+    let mut token = auth::read_token("access_token").map_err(|_| "not logged in".to_string())?;
 
     for attempt in 0..2 {
         let resp = send_with_token(reqwest::Method::GET, &path, None, &token).await?;

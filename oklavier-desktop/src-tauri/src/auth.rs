@@ -70,20 +70,20 @@ pub fn login_start() -> Result<StartResponse, String> {
          &state={state}\
          &code_challenge={challenge}\
          &code_challenge_method=S256",
-        issuer = url::form_urlencoded::byte_serialize(cfg.oidc_issuer.as_bytes()).collect::<String>(),
-        client = url::form_urlencoded::byte_serialize(cfg.oidc_client_id.as_bytes()).collect::<String>(),
-        redirect = url::form_urlencoded::byte_serialize(cfg.oidc_redirect_uri.as_bytes()).collect::<String>(),
+        issuer =
+            url::form_urlencoded::byte_serialize(cfg.oidc_issuer.as_bytes()).collect::<String>(),
+        client =
+            url::form_urlencoded::byte_serialize(cfg.oidc_client_id.as_bytes()).collect::<String>(),
+        redirect = url::form_urlencoded::byte_serialize(cfg.oidc_redirect_uri.as_bytes())
+            .collect::<String>(),
         state = state,
         challenge = challenge,
     );
 
-    PENDING
-        .lock()
-        .map_err(|e| e.to_string())?
-        .push(Pending {
-            state: state.clone(),
-            verifier,
-        });
+    PENDING.lock().map_err(|e| e.to_string())?.push(Pending {
+        state: state.clone(),
+        verifier,
+    });
 
     Ok(StartResponse { state, auth_url })
 }
@@ -100,8 +100,7 @@ struct TokenResponse {
 /// surface the original 401 and prompt re-login.
 pub(crate) async fn refresh_access_token() -> Result<String, String> {
     let cfg = AppConfig::load();
-    let refresh = read_token(KEYRING_REFRESH_KEY)
-        .map_err(|_| "no refresh token".to_string())?;
+    let refresh = read_token(KEYRING_REFRESH_KEY).map_err(|_| "no refresh token".to_string())?;
 
     let url = format!("{}/protocol/openid-connect/token", cfg.oidc_issuer);
     let resp: TokenResponse = reqwest::Client::new()

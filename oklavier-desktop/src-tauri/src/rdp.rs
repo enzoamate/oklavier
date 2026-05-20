@@ -51,7 +51,8 @@ fn write_temp_rdp(session_id: &str, body: &str) -> Result<PathBuf, String> {
 fn spawn_rdp_client(path: &PathBuf) -> Result<(), String> {
     // mstsc.exe is in C:\Windows\System32 on every supported Windows
     // version. Using the full path avoids accidental PATH hijacks.
-    let mut mstsc = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()));
+    let mut mstsc =
+        PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()));
     mstsc.push("System32");
     mstsc.push("mstsc.exe");
     std::process::Command::new(mstsc)
