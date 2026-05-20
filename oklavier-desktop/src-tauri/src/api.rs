@@ -31,42 +31,57 @@ pub struct Session {
     pub extra: serde_json::Map<String, Value>,
 }
 
-/// Authenticated GET; returns the body parsed as T.
-async fn get<T: for<'de> Deserialize<'de>>(path: &str) -> Result<T, String> {
+/// Internal helper: one shot of an authenticated request. Returns the
+/// raw response so callers can react on 401 (refresh + retry).
+async fn send_with_token(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&Value>,
+    token: &str,
+) -> Result<reqwest::Response, String> {
     let cfg = AppConfig::load();
-    let token = auth::read_token("access_token")
-        .map_err(|_| "not logged in".to_string())?;
     let url = format!("{}{}", cfg.api_base, path);
-    reqwest::Client::new()
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|e| format!("GET {path}: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("GET {path}: {e}"))?
-        .json::<T>()
-        .await
-        .map_err(|e| format!("GET {path} parse: {e}"))
+    let mut req = reqwest::Client::new().request(method, &url).bearer_auth(token);
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    req.send().await.map_err(|e| format!("{path}: {e}"))
+}
+
+/// Authenticated request with one-shot refresh-on-401. If the stored
+/// access token returns 401, we ask Keycloak to mint a new one from the
+/// refresh token, persist the rotated pair, and retry the request
+/// once. Any subsequent 401 surfaces the error so the UI can log out.
+async fn authed<T: for<'de> Deserialize<'de>>(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<T, String> {
+    let mut token = auth::read_token("access_token")
+        .map_err(|_| "not logged in".to_string())?;
+
+    for attempt in 0..2 {
+        let resp = send_with_token(method.clone(), path, body.as_ref(), &token).await?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+            token = auth::refresh_access_token().await?;
+            continue;
+        }
+        return resp
+            .error_for_status()
+            .map_err(|e| format!("{path}: {e}"))?
+            .json::<T>()
+            .await
+            .map_err(|e| format!("{path} parse: {e}"));
+    }
+    Err(format!("{path}: 401 after refresh"))
+}
+
+async fn get<T: for<'de> Deserialize<'de>>(path: &str) -> Result<T, String> {
+    authed(reqwest::Method::GET, path, None).await
 }
 
 async fn post<T: for<'de> Deserialize<'de>>(path: &str, body: Value) -> Result<T, String> {
-    let cfg = AppConfig::load();
-    let token = auth::read_token("access_token")
-        .map_err(|_| "not logged in".to_string())?;
-    let url = format!("{}{}", cfg.api_base, path);
-    reqwest::Client::new()
-        .post(&url)
-        .bearer_auth(token)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("POST {path}: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("POST {path}: {e}"))?
-        .json::<T>()
-        .await
-        .map_err(|e| format!("POST {path} parse: {e}"))
+    authed(reqwest::Method::POST, path, Some(body)).await
 }
 
 #[derive(Deserialize)]
@@ -100,45 +115,46 @@ pub async fn create_session(workspace_id: String) -> Result<Session, String> {
     .await
 }
 
+#[derive(Deserialize)]
+struct AckResp {
+    #[serde(default)]
+    #[allow(dead_code)]
+    status: String,
+}
+
 #[tauri::command]
 pub async fn destroy_session(session_id: String) -> Result<(), String> {
-    let cfg = AppConfig::load();
-    let token = auth::read_token("access_token")
-        .map_err(|_| "not logged in".to_string())?;
-    let url = format!("{}/api/sessions", cfg.api_base);
-    reqwest::Client::new()
-        .post(&url)
-        .bearer_auth(token)
-        .json(&serde_json::json!({
+    let _: AckResp = post(
+        "/api/sessions",
+        serde_json::json!({
             "action": "destroy",
             "session_id": session_id,
-        }))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?;
+        }),
+    )
+    .await?;
     Ok(())
 }
 
-/// Fetches the .rdp file for an active session. The body is the raw
-/// file contents (mstsc-compatible); caller writes it to a temp file
-/// and spawns the platform RDP client. Used by `rdp::open_session`.
+/// Fetches the .rdp file for an active session as raw text (not JSON).
+/// Uses the same refresh-on-401 flow as the JSON helpers, just keeps the
+/// body as a string.
 pub async fn fetch_rdp(session_id: &str) -> Result<String, String> {
-    let cfg = AppConfig::load();
-    let token = auth::read_token("access_token")
+    let path = format!("/api/sessions/{session_id}/rdp");
+    let mut token = auth::read_token("access_token")
         .map_err(|_| "not logged in".to_string())?;
-    let url = format!("{}/api/sessions/{}/rdp", cfg.api_base, session_id);
-    let bytes = reqwest::Client::new()
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|e| format!("GET rdp: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("GET rdp: {e}"))?
-        .text()
-        .await
-        .map_err(|e| format!("GET rdp body: {e}"))?;
-    Ok(bytes)
+
+    for attempt in 0..2 {
+        let resp = send_with_token(reqwest::Method::GET, &path, None, &token).await?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+            token = auth::refresh_access_token().await?;
+            continue;
+        }
+        return resp
+            .error_for_status()
+            .map_err(|e| format!("{path}: {e}"))?
+            .text()
+            .await
+            .map_err(|e| format!("{path} body: {e}"));
+    }
+    Err(format!("{path}: 401 after refresh"))
 }

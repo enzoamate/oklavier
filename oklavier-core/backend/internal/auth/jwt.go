@@ -115,6 +115,63 @@ func ValidateRefreshToken(tokenString string) (*RefreshClaims, error) {
 	return claims, nil
 }
 
+// --- RD Gateway tokens (for the native Oklavier Desktop client) ---
+
+// rdpgwSecret is a separate signing key, distinct from jwtSecret. Both
+// the Oklavier API (the minter) and the rdpgw deployment (the verifier)
+// must share it via the OKLAVIER_RDPGW_SECRET env var / Helm secret.
+// Keeping it separate from jwtSecret lets us rotate the gateway key
+// without invalidating user access tokens, and vice versa.
+var rdpgwSecret []byte
+
+// SetRDPGatewaySecret seeds the gateway-token HMAC key. Called by the
+// API at startup. If unset, GenerateRDPGatewayToken returns an explicit
+// error rather than minting an empty / forge-prone token.
+func SetRDPGatewaySecret(secret string) {
+	rdpgwSecret = []byte(secret)
+}
+
+// RDPGatewayClaims are bound to a single VM redirection. rdpgw matches
+// them against its allow-list (HostSelection: signed) before opening
+// the TCP tunnel.
+type RDPGatewayClaims struct {
+	// src is the user identity, surfaced in rdpgw audit logs.
+	Src string `json:"src"`
+	// host is the VM internal address rdpgw is allowed to relay to.
+	// "ip:port" form. Must match the .rdp's `full address`.
+	Host string `json:"host"`
+	jwt.RegisteredClaims
+}
+
+// GenerateRDPGatewayToken mints a short-lived (default 60 s) HS256
+// token authorising a single connection from `userID` to `vmHost`.
+// The TTL is intentionally tiny — the token only needs to live long
+// enough for mstsc to read the .rdp file and complete the gateway
+// handshake. Re-mint on every `/sessions/:id/rdp` request.
+func GenerateRDPGatewayToken(userID, vmHost string, ttl time.Duration) (string, error) {
+	if len(rdpgwSecret) == 0 {
+		return "", fmt.Errorf("rdpgw secret not configured")
+	}
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	now := time.Now()
+	claims := RDPGatewayClaims{
+		Src:  userID,
+		Host: vmHost,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.New().String(),
+			Audience:  jwt.ClaimStrings{"rdpgw"},
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			Subject:   userID,
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString(rdpgwSecret)
+}
+
 // --- Utility functions ---
 
 // GenerateRandomToken returns 32 cryptographically-random bytes hex-encoded.

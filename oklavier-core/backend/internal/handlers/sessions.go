@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -959,23 +960,29 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 		return c.Status(409).JSON(fiber.Map{"error_message": "Session not running"})
 	}
 
-	// TODO: mint a real RD Gateway JWT. Placeholder so the build compiles
-	// and a future commit can swap in auth.SignRDPGatewayToken(...).
-	gatewayToken := "rdpgw-jwt-placeholder"
-
-	// TODO: read these from configuration or per-workspace secrets. For
-	// now mirror what the guacd path uses (hardcoded "enzo" / VM admin
-	// password). Will be fetched from a per-user keyring or from the
-	// workspace template config.
-	vmUser := "enzo"
-	vmPassword := "placeholder"
-
-	gatewayHost := "gateway.example.com"
-	if v := c.Locals("rdpgw_host"); v != nil {
-		if s, ok := v.(string); ok && s != "" {
-			gatewayHost = s
-		}
+	gatewayHost := strings.TrimSpace(os.Getenv("OKLAVIER_RDPGW_HOST"))
+	if gatewayHost == "" {
+		gatewayHost = "gateway.example.com"
 	}
+
+	// Mint a single-use HS256 gateway token (default 60 s TTL). rdpgw
+	// validates the same HMAC secret on its side and only allows the
+	// tunnel if the JWT's `host` claim matches the .rdp's `full address`.
+	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
+	gatewayToken, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, 0)
+	if err != nil {
+		log.Printf("GetSessionRDPFile: mint gateway token: %v", err)
+		return c.Status(503).JSON(fiber.Map{"error_message": "Gateway token unavailable"})
+	}
+
+	// TODO: per-workspace template config is the right long-term home for
+	// these. For now we honour env-level defaults so an operator can
+	// stand up the desktop path without per-workspace plumbing.
+	vmUser := strings.TrimSpace(os.Getenv("OKLAVIER_DEFAULT_VM_USER"))
+	if vmUser == "" {
+		vmUser = "user"
+	}
+	vmPassword := os.Getenv("OKLAVIER_DEFAULT_VM_PASSWORD")
 
 	// Microsoft .rdp file format. Order matters loosely; mstsc parses
 	// line-by-line, "key:type:value" where type is 's' (string) or 'i'

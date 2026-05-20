@@ -82,6 +82,20 @@ spec:
                 secretKeyRef:
                   name: oklavier-secrets
                   key: encryption-key
+            {{- if .Values.rdpgw.enabled }}
+            # RD Gateway HMAC secret + public host. Used by the
+            # /api/sessions/:id/rdp endpoint when minting the gateway
+            # access token embedded in the .rdp file. The secret is the
+            # SAME one mounted into the rdpgw pod (oklavier-secrets
+            # ↔ rdpgw-signing).
+            - name: OKLAVIER_RDPGW_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oklavier-secrets
+                  key: rdpgw-secret
+            - name: OKLAVIER_RDPGW_HOST
+              value: {{ .Values.rdpgw.gatewayAddress | quote }}
+            {{- end }}
             - name: VALKEY_URL
               value: "oklavier-valkey:6379"
             {{- if .Values.mtls.enabled }}

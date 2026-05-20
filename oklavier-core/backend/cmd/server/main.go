@@ -93,6 +93,13 @@ func main() {
 	// Init
 	auth.SetJWTSecret(jwtSecret)
 
+	// RD Gateway HMAC secret for the native desktop client path. Optional
+	// — only required when rdpgw is deployed. If unset, the .rdp endpoint
+	// returns 503 instead of minting a forge-prone empty token.
+	if rdpgwSecret := os.Getenv("OKLAVIER_RDPGW_SECRET"); rdpgwSecret != "" {
+		auth.SetRDPGatewaySecret(rdpgwSecret)
+	}
+
 	database, err := db.New(dbHost, dbPort, dbUser, dbPass, dbName)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)

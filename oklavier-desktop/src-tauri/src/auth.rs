@@ -94,6 +94,40 @@ struct TokenResponse {
     refresh_token: Option<String>,
 }
 
+/// Refresh the access token using the stored refresh token. Returns the
+/// new access token on success; the caller should retry their failed
+/// request once with the new bearer. On any error the caller should
+/// surface the original 401 and prompt re-login.
+pub(crate) async fn refresh_access_token() -> Result<String, String> {
+    let cfg = AppConfig::load();
+    let refresh = read_token(KEYRING_REFRESH_KEY)
+        .map_err(|_| "no refresh token".to_string())?;
+
+    let url = format!("{}/protocol/openid-connect/token", cfg.oidc_issuer);
+    let resp: TokenResponse = reqwest::Client::new()
+        .post(&url)
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", &cfg.oidc_client_id),
+            ("refresh_token", &refresh),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("refresh: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("refresh: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("refresh parse: {e}"))?;
+
+    store_token(KEYRING_ACCESS_KEY, &resp.access_token)?;
+    // Keycloak rotates refresh tokens by default — persist the new one.
+    if let Some(rt) = resp.refresh_token {
+        store_token(KEYRING_REFRESH_KEY, &rt)?;
+    }
+    Ok(resp.access_token)
+}
+
 #[tauri::command]
 pub async fn login_complete(code: String, state: String) -> Result<(), String> {
     let cfg = AppConfig::load();
