@@ -1,51 +1,103 @@
 {{- if .Values.rdpgw.enabled }}
 #
-# RD Gateway (bolkedebruin/rdpgw) — exposes WAN-reachable HTTPS proxy that
-# forwards RDP traffic to in-cluster Windows VMs. mstsc.exe (and other RDP
-# clients) speak the Microsoft MS-TSGU protocol natively, so they connect
-# straight to gateway.example.com:443 without needing any extra
-# client-side software beyond the standard RDP client.
+# RD Gateway (bolkedebruin/rdpgw) — MS-TSGU server that lets standard RDP
+# clients (mstsc.exe, Microsoft Remote Desktop, xfreerdp) tunnel to
+# cluster-internal Windows VMs over plain HTTPS:443.
 #
-# Auth: rdpgw validates the JWT issued by Keycloak (the same realm Oklavier
-# uses for browser SSO). The JWT is embedded in the .rdp file under
-# `gatewayaccesstoken:s:...` by the Oklavier API endpoint
-# POST /api/sessions/:id/rdp.
+# Authentication design:
+#   - The HTTP-layer auth is configured as `header` with an unreachable
+#     trusted-proxy CIDR. This deliberately makes the rdpgw browser-flow
+#     endpoint (/connect) always 401 — we never use it. The choice of
+#     `header` over `openid` is purely to avoid pulling in an external
+#     OIDC dependency at rdpgw startup; the gateway protocol itself does
+#     not consult the HTTP auth and is registered un-wrapped (see
+#     bolkedebruin/rdpgw cmd/rdpgw/main.go).
+#   - The actual tunnel auth is the PAA token (gateway access token) that
+#     the Oklavier API mints in `auth.GenerateRDPGatewayToken` and embeds
+#     in the .rdp file. rdpgw validates the JWT via `security.CheckPAACookie`
+#     when the client opens the /remoteDesktopGateway/ tunnel.
+#   - The HS256 signing key is in oklavier-secrets:rdpgw-secret (exactly
+#     32 chars; rdpgw silently regenerates if the length is off) and is
+#     mounted into both pods via `rdpgw-signing`.
+#
+# Network design:
+#   The Service is ClusterIP-only — public traffic reaches it via the
+#   chart's edge nginx (`oklavier-gateway`), which routes
+#   /remoteDesktopGateway/, /rpc/, /KdcProxy → here. We do NOT expose
+#   rdpgw as a LoadBalancer because the edge already terminates TLS.
 #
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: rdpgw
-  namespace: {{ .Values.global.namespace }}
+  namespace: {{ include "oklavier.namespace" . }}
 data:
   rdpgw.yaml: |
     Server:
-      # Listen address inside the pod; the LoadBalancer / Ingress fronts 443.
       Authentication:
-        - openid
-      OpenId:
-        ProviderUrl: {{ .Values.rdpgw.oidc.issuerURL | quote }}
-        ClientId: {{ .Values.rdpgw.oidc.clientID | quote }}
+        - header
+      # The chart's edge nginx terminates TLS upstream of us, so we run
+      # plain HTTP inside the cluster. Required because rdpgw refuses to
+      # start with auto-TLS + a non-public hostname.
       Tls: disable
       GatewayAddress: {{ .Values.rdpgw.gatewayAddress | quote }}
       Port: 8443
-      # Hosts policy: only allow connections to in-cluster Windows VMs.
-      # rdpgw matches against the .rdp's `full address` value.
-      HostSelection: signed
-      SigningKey: /etc/rdpgw/secret/signing-key
+      # HostSelection: any + AllowPrivateDestinations: true lets the PAA
+      # token's `remoteServer` claim point at any RFC1918 VM in the cluster
+      # network. Port allow-list pins it to plain 3389 RDP.
+      HostSelection: any
+      AllowPrivateDestinations: true
+      AllowedDestinationPorts:
+        - 3389
+      SessionStore: cookie
+      # Trust the chart's edge nginx (oklavier-gateway) so rdpgw honors
+      # X-Forwarded-For and records the real user client IP. Without this
+      # the cached tunnel and the second-half request both see the nginx
+      # pod IP, but `tunnelOwnerMatches` still wants identical IPs — set
+      # this to the cluster pod CIDR (10.0.0.0/8 covers default kubeadm,
+      # Antrea, Calico). Narrow as needed for hardening.
+      TrustedProxies:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+      # rdpgw refuses to start with an empty Hosts list even when HostSelection
+      # is `any` (`NewHandler` panics in cmd/rdpgw/web/web.go). The list is
+      # only consulted by the /connect web flow which we never hit; the real
+      # routing target is the PAA token's `remoteServer` claim. So we keep a
+      # single unreachable placeholder just to clear the startup check.
+      Hosts:
+        - "unused.invalid:3389"
+    # Header auth requires trustedproxies to start; we set it to loopback
+    # so no real upstream is ever trusted to stamp the user header. This
+    # is intentional — the /connect web flow is unused.
+    Header:
+      UserHeader: X-Forwarded-User
+      TrustedProxies:
+        - 127.0.0.1/32
     Caps:
-      SmartCardAuth: true
+      # PAA token check ON — this is what authenticates mstsc tunnels.
       TokenAuth: true
+      SmartCardAuth: true
       IdleTimeout: 0
       RedirectAll: true
-    Client:
-      NetworkAutoDetect: 1
-      BandwidthAutoDetect: 1
+    Security:
+      # PAATokenSigningKey is injected via env (see RDPGW_SECURITY__PAATOKENSIGNINGKEY
+      # in the Deployment spec below) — keeping it out of the ConfigMap means
+      # the secret never sits in plain text in etcd / kubectl describe.
+      # PAATokenEncryptionKey is unused (we sign, do not encrypt) but rdpgw
+      # auto-generates a random per-pod value when empty.
+      #
+      # VerifyClientIp would compare the TCP source IP with the JWT's
+      # clientIp claim. We can't know the user's WAN IP at mint time
+      # (NAT, mobile, proxy), so we leave the claim empty and disable
+      # the check. The PAA signature + short TTL remain the security anchor.
+      VerifyClientIp: false
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: rdpgw
-  namespace: {{ .Values.global.namespace }}
+  namespace: {{ include "oklavier.namespace" . }}
   labels:
     app: rdpgw
 spec:
@@ -59,13 +111,16 @@ spec:
         app: rdpgw
     spec:
       automountServiceAccountToken: false
+      {{- if .Values.imagePullSecret.enabled }}
+      imagePullSecrets:
+        - name: {{ .Values.imagePullSecret.name }}
+      {{- end }}
       securityContext:
-        runtimeClassName: ""
         seccompProfile:
           type: RuntimeDefault
         runAsNonRoot: true
-        runAsUser: 1000
-        fsGroup: 1000
+        runAsUser: 1001
+        fsGroup: 1001
       containers:
         - name: rdpgw
           image: "{{ .Values.rdpgw.image.repository }}:{{ .Values.rdpgw.image.tag }}"
@@ -74,6 +129,28 @@ spec:
             - containerPort: 8443
               name: gateway
               protocol: TCP
+          # Upstream entrypoint already reads /etc/rdpgw/rdpgw.yaml by
+          # default — we mount our ConfigMap there and let the image's
+          # ENTRYPOINT pick it up. Custom args here would override the
+          # entrypoint's expectations.
+          # The PAATokenSigningKey is exposed via env so the koanf env
+          # provider unmarshals it into Security.PAATokenSigningKey
+          # before the != 32-char auto-regenerate kicks in.
+          env:
+            - name: RDPGW_SECURITY__PAATOKENSIGNINGKEY
+              valueFrom:
+                secretKeyRef:
+                  name: oklavier-secrets
+                  key: rdpgw-secret
+            # The image's /run.sh tries to write an ephemeral self-signed
+            # cert before exec'ing the binary. With readOnlyRootFilesystem
+            # on, /opt/rdpgw is read-only — point the cert paths at the
+            # writable /tmp emptyDir so the openssl call succeeds. The
+            # cert itself is unused (Tls: disable in the ConfigMap).
+            - name: RDPGW_SERVER__CERT_FILE
+              value: /tmp/rdpgw-server.pem
+            - name: RDPGW_SERVER__KEY_FILE
+              value: /tmp/rdpgw-key.pem
           args:
             - "-c"
             - "/etc/rdpgw/conf/rdpgw.yaml"
@@ -81,9 +158,10 @@ spec:
             - name: conf
               mountPath: /etc/rdpgw/conf
               readOnly: true
-            - name: secret
-              mountPath: /etc/rdpgw/secret
-              readOnly: true
+            # Writable /tmp for the ephemeral cert the entrypoint generates
+            # (paths redirected via RDPGW_SERVER__*_FILE env above).
+            - name: tmp
+              mountPath: /tmp
           resources:
             {{- toYaml .Values.rdpgw.resources | nindent 12 }}
           securityContext:
@@ -100,15 +178,14 @@ spec:
         - name: conf
           configMap:
             name: rdpgw
-        - name: secret
-          secret:
-            secretName: rdpgw-signing
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: rdpgw
-  namespace: {{ .Values.global.namespace }}
+  namespace: {{ include "oklavier.namespace" . }}
 spec:
   selector:
     app: rdpgw

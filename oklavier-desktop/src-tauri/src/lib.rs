@@ -17,13 +17,30 @@ fn app_config() -> config::AppConfig {
     config::AppConfig::load()
 }
 
+/// Bridge JS console errors into Rust tracing so we can read them in
+/// /tmp/okd.log without poking at the webview devtools.
+#[tauri::command]
+fn client_log(level: String, msg: String) {
+    match level.as_str() {
+        "error" => tracing::error!("[js] {msg}"),
+        "warn" => tracing::warn!("[js] {msg}"),
+        _ => tracing::info!("[js] {msg}"),
+    }
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "oklavier_desktop_lib=debug,warn".into()),
+                .unwrap_or_else(|_| "oklavier_desktop_lib=info,warn".into()),
         )
+        .with_target(true)
         .init();
+    tracing::info!("[boot] oklavier-desktop starting");
+    tracing::info!(
+        "[boot] DBUS_SESSION_BUS_ADDRESS={:?}",
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").ok()
+    );
 
     tauri::Builder::default()
         // single-instance MUST be the first plugin. When a 2nd launch
@@ -55,6 +72,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_config,
+            client_log,
             auth::login_start,
             auth::login_complete,
             auth::logout,
@@ -63,6 +81,8 @@ pub fn run() {
             api::list_sessions,
             api::create_session,
             api::destroy_session,
+            api::list_favorites,
+            api::toggle_favorite,
             rdp::open_session,
         ])
         .run(tauri::generate_context!())

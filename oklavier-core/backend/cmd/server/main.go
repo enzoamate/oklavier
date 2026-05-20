@@ -590,6 +590,13 @@ func main() {
 	api.Post("/auth/forgot-password", authHandlers.ForgotPassword)
 	api.Post("/auth/reset-password", authHandlers.ResetPassword)
 
+	// Desktop OAuth broker: the token + refresh endpoints MUST live on the
+	// public `api` group (not `authenticated`). The Tauri client calls them
+	// with the authorization code as the proof — there's no cookie / Bearer
+	// to satisfy AuthRequired with.
+	api.Post("/auth/desktop/token", sessionHandler.IssueDesktopTokens)
+	api.Post("/auth/desktop/refresh", sessionHandler.RefreshDesktopTokens)
+
 	// OIDC handler
 	oidcHandler := &handlers.OIDCHandler{DB: database, SecureCookie: secureCookie, FrontendURL: frontendURL}
 	api.Get("/auth/providers", oidcHandler.ListProviders)
@@ -881,6 +888,15 @@ func main() {
 	// returned file embeds an rdpgw access token + smart card / USB
 	// redirection flags. The browser viewer (guacd) does NOT use this.
 	authenticated.Get("/sessions/:sessionId/rdp", sessionHandler.GetSessionRDPFile)
+
+	// Desktop OAuth broker — Oklavier-as-the-OAuth-provider for the
+	// native desktop client. The authorize endpoint requires the
+	// browser cookie (authenticated chain); the token endpoint is
+	// called by the desktop binary with the code + PKCE verifier and
+	// runs on the public chain (no cookie needed, code is the proof).
+	authenticated.Get("/auth/desktop/authorize", sessionHandler.AuthorizeDesktopClient)
+	// (token + refresh are registered on the public `api` group above —
+	// they bypass AuthRequired because the code IS the auth.)
 
 	// Workspace favorites
 	authenticated.Post("/favorites", func(c *fiber.Ctx) error {

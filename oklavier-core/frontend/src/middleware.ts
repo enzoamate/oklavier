@@ -1,7 +1,17 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-const publicPaths = ["/login", "/auth/callback", "/api/auth/", "/api/lang", "/api/branding"];
+// Public paths bypass the cookie/Bearer auth check below. Order matters
+// only for readability — `Array.some(startsWith)` is what matches.
+const publicPaths = [
+  "/login",
+  "/auth/callback",
+  "/auth/desktop",            // consent screen for the desktop OAuth broker
+  "/api/auth/",
+  "/api/auth/desktop/",       // explicit so future middleware reorderings can't accidentally gate it
+  "/api/lang",
+  "/api/branding",
+];
 
 const STATIC_EXT_RE = /\.(png|jpg|jpeg|gif|svg|ico|webp|avif|css|js|map|woff|woff2|ttf|otf|txt|xml)$/i;
 
@@ -9,8 +19,11 @@ const ACCESS_COOKIE = "oklavier_access";
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-
-  if (publicPaths.some(p => pathname.startsWith(p))) {
+  const matched = publicPaths.find(p => pathname.startsWith(p));
+  if (pathname.startsWith("/api/auth/desktop/")) {
+    console.log("[mw-debug] pathname=", JSON.stringify(pathname), "matched=", matched);
+  }
+  if (matched) {
     return NextResponse.next();
   }
   if (pathname.startsWith("/_next") || pathname.startsWith("/img") || pathname.startsWith("/api/proxy-img")) {

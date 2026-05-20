@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Oklavier",
         "width": 1100,
         "height": 720,

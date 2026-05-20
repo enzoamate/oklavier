@@ -37,5 +37,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "5"
 
+# Windows-only: DPAPI password encryption for the .rdp file. This lets us
+# embed an mstsc-compatible `password 51:b:<hex>` line so mstsc opens the
+# session without re-prompting for credentials that the user already typed
+# into our Tauri modal.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
 [features]
 custom-protocol = ["tauri/custom-protocol"]

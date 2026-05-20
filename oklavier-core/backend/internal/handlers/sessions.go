@@ -961,18 +961,22 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 	}
 
 	gatewayHost := strings.TrimSpace(os.Getenv("OKLAVIER_RDPGW_HOST"))
-	if gatewayHost == "" {
-		gatewayHost = "gateway.example.com"
-	}
-
-	// Mint a single-use HS256 gateway token (default 60 s TTL). rdpgw
-	// validates the same HMAC secret on its side and only allows the
-	// tunnel if the JWT's `host` claim matches the .rdp's `full address`.
+	// "Direct mode" fallback: when no gateway secret is configured we
+	// emit a .rdp without gateway lines, assuming the client has direct
+	// network reachability to the VM (same VPN / LAN as the cluster).
+	// Useful for MVP testing before rdpgw is deployed; in production
+	// always configure OKLAVIER_RDPGW_SECRET + OKLAVIER_RDPGW_HOST.
 	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
-	gatewayToken, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, 0)
-	if err != nil {
-		log.Printf("GetSessionRDPFile: mint gateway token: %v", err)
-		return c.Status(503).JSON(fiber.Map{"error_message": "Gateway token unavailable"})
+	gatewayToken := ""
+	gatewayMode := false
+	if t, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, 0); err == nil {
+		gatewayToken = t
+		gatewayMode = true
+	} else {
+		log.Printf("GetSessionRDPFile: gateway disabled (%v) — emitting direct .rdp", err)
+	}
+	if gatewayMode && gatewayHost == "" {
+		gatewayHost = "gateway.example.com"
 	}
 
 	// TODO: per-workspace template config is the right long-term home for
@@ -1038,12 +1042,16 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 	w("redirectclipboard:i:1")
 	w("redirectposdevices:i:0")
 	w("autoreconnection enabled:i:1")
-	// --- Gateway ---
-	w(fmt.Sprintf("gatewayhostname:s:%s", gatewayHost))
-	w("gatewayusagemethod:i:1")       // 1 = always use the gateway
-	w("gatewaycredentialssource:i:5") // 5 = cookie-based (the JWT)
-	w("gatewayprofileusagemethod:i:1")
-	w(fmt.Sprintf("gatewayaccesstoken:s:%s", gatewayToken))
+	// --- Gateway (only when rdpgw is configured) ---
+	if gatewayMode {
+		w(fmt.Sprintf("gatewayhostname:s:%s", gatewayHost))
+		w("gatewayusagemethod:i:1")       // 1 = always use the gateway
+		w("gatewaycredentialssource:i:5") // 5 = cookie-based (the JWT)
+		w("gatewayprofileusagemethod:i:1")
+		w(fmt.Sprintf("gatewayaccesstoken:s:%s", gatewayToken))
+	} else {
+		w("gatewayusagemethod:i:0") // 0 = never use gateway, connect direct to full address
+	}
 	w("promptcredentialonce:i:0")
 
 	c.Set("Content-Type", "application/rdp")

@@ -1,0 +1,214 @@
+{{- if .Values.gateway.enabled }}
+#
+# Edge nginx that fronts the whole Oklavier control plane on a single
+# Service. Routes:
+#
+#   /remoteDesktopGateway/  → rdpgw (MS-TSGU tunnel, custom HTTP verbs)
+#   /rpc/                   → rdpgw (some clients use the legacy /rpc path)
+#   /KdcProxy               → rdpgw (Kerberos KDC proxy, optional)
+#   /api/                   → oklavier-api (Go Fiber backend)
+#   /                       → oklavier-front (Next.js BFF + dashboard)
+#
+# We run our own nginx instead of relying on the cluster's ingress-controller
+# because the MS-TSGU protocol uses non-standard HTTP verbs (RPC_IN_DATA /
+# RPC_OUT_DATA). Node's HTTP parser rejects them with HPE_INVALID_METHOD, so
+# Next.js rewrites (which forward through node:http) cannot proxy them.
+# nginx is permissive about the method token and just passes them through.
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oklavier-gateway
+  namespace: {{ include "oklavier.namespace" . }}
+data:
+  nginx.conf: |
+    worker_processes auto;
+    error_log /dev/stderr warn;
+    events { worker_connections 1024; }
+
+    http {
+      log_format main '$remote_addr - $remote_user [$time_local] '
+                     '"$request_method $request_uri $server_protocol" '
+                     '$status $body_bytes_sent "$http_referer" '
+                     '"$http_user_agent" "$http_x_forwarded_for"';
+      access_log /dev/stdout main;
+
+      sendfile on;
+      tcp_nopush on;
+      tcp_nodelay on;
+      keepalive_timeout 65;
+      client_max_body_size 200m;
+
+      # Forward the Connection header as "upgrade" when (and only when) the
+      # client asked for a protocol upgrade; otherwise emit "close" so we
+      # don't accidentally hold the connection open on plain HTTP traffic.
+      map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      close;
+      }
+
+      # Service-discovery via the cluster DNS — upstream blocks resolve
+      # the Service name at worker start, which is fine for these stable
+      # in-namespace services.
+      upstream oklavier_front { server oklavier-front:{{ (.Values.front.service).port | default 80 }}; }
+      {{- if .Values.rdpgw.enabled }}
+      upstream rdpgw          { server rdpgw:443; }
+      {{- end }}
+
+      server {
+        listen 80 default_server;
+        server_name _;
+
+        {{- if .Values.rdpgw.enabled }}
+        # MS-TSGU traffic: long-lived bidirectional HTTP/1.1 tunnels with
+        # RPC_IN_DATA / RPC_OUT_DATA verbs. Disable proxy buffering so
+        # bytes flow in both directions in real time, and crank timeouts
+        # so idle sessions are not torn down at the edge. `^~` makes the
+        # match exclusive so the catch-all `/` below cannot win against
+        # the regex method-token interpretation some nginx builds use.
+        location ^~ /remoteDesktopGateway/ {
+          proxy_pass http://rdpgw;
+          proxy_http_version 1.1;
+          proxy_buffering off;
+          proxy_request_buffering off;
+          proxy_read_timeout 86400s;
+          proxy_send_timeout 86400s;
+          # MS-TSGU on modern FreeRDP (3.x) and Microsoft clients upgrades
+          # the RDGOUT connection to WebSocket for full-duplex streaming.
+          # Without these two headers nginx swallows the Upgrade signal as a
+          # hop-by-hop header and rdpgw silently falls back to its legacy
+          # two-socket mode (which then errors with "Cannot read message"
+          # on most clients).
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection $connection_upgrade;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ^~ /rpc/ {
+          proxy_pass http://rdpgw;
+          proxy_http_version 1.1;
+          proxy_buffering off;
+          proxy_request_buffering off;
+          proxy_read_timeout 86400s;
+          proxy_send_timeout 86400s;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+
+        location = /KdcProxy {
+          proxy_pass http://rdpgw;
+          proxy_set_header Host $host;
+        }
+        {{- end }}
+
+        # Everything else (HTML pages, /api/* BFF routes, WebSocket upgrades
+        # for the agent viewer) goes to Next.js. The Go API is NOT directly
+        # exposed at the edge — Next.js adds the X-Oklavier-Internal header
+        # and forwards via in-cluster Service. That preserves the BFF
+        # security model (InternalOnly middleware on the Go side).
+        location / {
+          proxy_pass http://oklavier_front;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+        }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oklavier-gateway
+  namespace: {{ include "oklavier.namespace" . }}
+  labels:
+    app: oklavier-gateway
+spec:
+  replicas: {{ .Values.gateway.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: oklavier-gateway
+  template:
+    metadata:
+      labels:
+        app: oklavier-gateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        runAsNonRoot: true
+        runAsUser: 101
+        fsGroup: 101
+      containers:
+        - name: nginx
+          image: "{{ .Values.gateway.image.repository }}:{{ .Values.gateway.image.tag }}"
+          imagePullPolicy: {{ .Values.gateway.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - containerPort: 80
+              name: http
+              protocol: TCP
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: cache
+              mountPath: /var/cache/nginx
+            - name: run
+              mountPath: /var/run
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: 80
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 15
+      volumes:
+        - name: conf
+          configMap:
+            name: oklavier-gateway
+        - name: cache
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oklavier-gateway
+  namespace: {{ include "oklavier.namespace" . }}
+  {{- with .Values.gateway.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.gateway.service.type | default "ClusterIP" }}
+  {{- with .Values.gateway.service.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  selector:
+    app: oklavier-gateway
+  ports:
+    - port: {{ .Values.gateway.service.port | default 80 }}
+      targetPort: 80
+      protocol: TCP
+      name: http
+{{- end }}

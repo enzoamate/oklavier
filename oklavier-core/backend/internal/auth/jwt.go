@@ -131,37 +131,44 @@ func SetRDPGatewaySecret(secret string) {
 	rdpgwSecret = []byte(secret)
 }
 
-// RDPGatewayClaims are bound to a single VM redirection. rdpgw matches
-// them against its allow-list (HostSelection: signed) before opening
-// the TCP tunnel.
+// RDPGatewayClaims is the PAA-token payload rdpgw validates in
+// CheckPAACookie. Field names + audience + issuer are fixed by the
+// upstream code — do NOT rename them.
+//
+// rdpgw also checks `clientIp` against the TCP source when its
+// `Security.VerifyClientIp` is true; we leave it empty and disable that
+// check on the gateway side since we cannot predict the user's WAN IP
+// at token-mint time (they may NAT, switch network, etc.).
 type RDPGatewayClaims struct {
-	// src is the user identity, surfaced in rdpgw audit logs.
-	Src string `json:"src"`
-	// host is the VM internal address rdpgw is allowed to relay to.
-	// "ip:port" form. Must match the .rdp's `full address`.
-	Host string `json:"host"`
+	RemoteServer string `json:"remoteServer"`
+	ClientIP     string `json:"clientIp"`
 	jwt.RegisteredClaims
 }
 
-// GenerateRDPGatewayToken mints a short-lived (default 60 s) HS256
-// token authorising a single connection from `userID` to `vmHost`.
-// The TTL is intentionally tiny — the token only needs to live long
-// enough for mstsc to read the .rdp file and complete the gateway
-// handshake. Re-mint on every `/sessions/:id/rdp` request.
+// GenerateRDPGatewayToken mints a short-lived PAA token authorising a
+// single connection from `userID` to `vmHost`. The format is the exact
+// shape `bolkedebruin/rdpgw` expects: HS256, iss=rdpgw, aud=rdpgw-paa,
+// signed with the shared `Security.PAATokenSigningKey`.
+//
+// Default TTL is 5 minutes — matches upstream's GeneratePAAToken; the
+// token only needs to live long enough for the RDP client to read the
+// .rdp file and complete the gateway handshake. Re-mint on every
+// `/sessions/:id/rdp` request.
 func GenerateRDPGatewayToken(userID, vmHost string, ttl time.Duration) (string, error) {
 	if len(rdpgwSecret) == 0 {
 		return "", fmt.Errorf("rdpgw secret not configured")
 	}
 	if ttl <= 0 {
-		ttl = 60 * time.Second
+		ttl = 5 * time.Minute
 	}
 	now := time.Now()
 	claims := RDPGatewayClaims{
-		Src:  userID,
-		Host: vmHost,
+		RemoteServer: vmHost,
+		ClientIP:     "",
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        uuid.New().String(),
-			Audience:  jwt.ClaimStrings{"rdpgw"},
+			Issuer:    "rdpgw",
+			Audience:  jwt.ClaimStrings{"rdpgw-paa"},
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now),

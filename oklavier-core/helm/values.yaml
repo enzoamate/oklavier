@@ -3,25 +3,54 @@
 global:
   namespace: oklavier
 
-# RD Gateway (bolkedebruin/rdpgw) — terminates HTTPS from the native
-# Oklavier Desktop client and tunnels RDP to in-cluster Windows VMs.
-# Required only when the desktop client / mstsc path is enabled. The
-# browser viewer (guacd) does not use this.
+# Edge nginx (oklavier-gateway) — single in-cluster entry that routes
+# /remoteDesktopGateway/, /rpc/, /KdcProxy to rdpgw and everything else
+# to the Next.js front / Go API. We run our own because Node.js rejects
+# the custom HTTP verbs (RPC_IN_DATA / RPC_OUT_DATA) used by MS-TSGU,
+# so Next.js rewrites cannot proxy the rdpgw tunnel.
+gateway:
+  enabled: true
+  replicas: 1
+  image:
+    repository: nginx
+    tag: "1.27-alpine"
+    pullPolicy: IfNotPresent
+  service:
+    # ClusterIP keeps the cluster's existing Ingress as the public edge
+    # (it now forwards everything to oklavier-gateway). Set to
+    # LoadBalancer to expose this directly without an Ingress.
+    type: ClusterIP
+    port: 80
+    annotations: {}
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+# RD Gateway (bolkedebruin/rdpgw) — terminates the MS-TSGU tunnel from
+# the user's RDP client (mstsc.exe, xfreerdp) and bridges to the
+# Windows VM on port 3389. Public traffic reaches it via oklavier-gateway
+# (the chart's edge nginx). When disabled, Oklavier emits .rdp files
+# with `gatewayusagemethod:i:0` (direct connect) instead.
 rdpgw:
   enabled: false
   replicas: 1
   image:
-    repository: ghcr.io/bolkedebruin/rdpgw
-    tag: "latest"
+    # Oklavier fork of bolkedebruin/rdpgw — patches `tunnelOwnerMatches`
+    # so clients that don't share the HTTP session cookie between their
+    # RDGOUT and RDGIN halves (xfreerdp 2.x/3.x, etc.) can still complete
+    # the gateway handshake. Source: /tmp/oklavier-rdpgw on this repo's
+    # build host; see docker/Dockerfile.
+    repository: ghcr.io/enzoamate/oklavier-rdpgw
+    tag: "preview-1"
     pullPolicy: IfNotPresent
-  # Public hostname clients connect to (the .rdp file embeds this).
+  # Public hostname clients connect to (embedded in the .rdp as
+  # `gatewayhostname`). Same as `ingress.host` in single-domain
+  # deployments — the edge nginx routes /remoteDesktopGateway/* here.
   gatewayAddress: "gateway.example.com"
-  oidc:
-    # Keycloak realm endpoint. Auth-server config; the public keys are
-    # fetched from the OIDC discovery doc at startup.
-    issuerURL: "https://sso.example.com/realms/infra"
-    # Public client id, no secret (rdpgw validates JWT signatures via JWKS).
-    clientID: "oklavier-desktop"
   resources:
     requests:
       cpu: 50m
