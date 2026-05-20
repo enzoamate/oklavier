@@ -34,7 +34,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 keyring = "3"
 thiserror = "1"
 tracing = "0.1"
-tracing-subscriber = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "5"
 
 [features]

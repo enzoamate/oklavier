@@ -42,6 +42,20 @@
     "windows": {
       "wix": {
         "language": ["fr-FR", "en-US"]
+      },
+      "nsis": {
+        "languages": ["French", "English"],
+        "displayLanguageSelector": false
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "freerdp2-x11 | freerdp2-wayland | xfreerdp3 | freerdp3-x11"
+        ]
       }
     }
   },
