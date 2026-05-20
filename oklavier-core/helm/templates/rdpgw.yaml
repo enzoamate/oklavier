@@ -1,0 +1,119 @@
+{{- if .Values.rdpgw.enabled }}
+#
+# RD Gateway (bolkedebruin/rdpgw) — exposes WAN-reachable HTTPS proxy that
+# forwards RDP traffic to in-cluster Windows VMs. mstsc.exe (and other RDP
+# clients) speak the Microsoft MS-TSGU protocol natively, so they connect
+# straight to gateway.example.com:443 without needing any extra
+# client-side software beyond the standard RDP client.
+#
+# Auth: rdpgw validates the JWT issued by Keycloak (the same realm Oklavier
+# uses for browser SSO). The JWT is embedded in the .rdp file under
+# `gatewayaccesstoken:s:...` by the Oklavier API endpoint
+# POST /api/sessions/:id/rdp.
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rdpgw
+  namespace: {{ .Values.global.namespace }}
+data:
+  rdpgw.yaml: |
+    Server:
+      # Listen address inside the pod; the LoadBalancer / Ingress fronts 443.
+      Authentication:
+        - openid
+      OpenId:
+        ProviderUrl: {{ .Values.rdpgw.oidc.issuerURL | quote }}
+        ClientId: {{ .Values.rdpgw.oidc.clientID | quote }}
+      Tls: disable
+      GatewayAddress: {{ .Values.rdpgw.gatewayAddress | quote }}
+      Port: 8443
+      # Hosts policy: only allow connections to in-cluster Windows VMs.
+      # rdpgw matches against the .rdp's `full address` value.
+      HostSelection: signed
+      SigningKey: /etc/rdpgw/secret/signing-key
+    Caps:
+      SmartCardAuth: true
+      TokenAuth: true
+      IdleTimeout: 0
+      RedirectAll: true
+    Client:
+      NetworkAutoDetect: 1
+      BandwidthAutoDetect: 1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rdpgw
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: rdpgw
+spec:
+  replicas: {{ .Values.rdpgw.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: rdpgw
+  template:
+    metadata:
+      labels:
+        app: rdpgw
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runtimeClassName: ""
+        seccompProfile:
+          type: RuntimeDefault
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: rdpgw
+          image: "{{ .Values.rdpgw.image.repository }}:{{ .Values.rdpgw.image.tag }}"
+          imagePullPolicy: {{ .Values.rdpgw.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - containerPort: 8443
+              name: gateway
+              protocol: TCP
+          args:
+            - "-c"
+            - "/etc/rdpgw/conf/rdpgw.yaml"
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/rdpgw/conf
+              readOnly: true
+            - name: secret
+              mountPath: /etc/rdpgw/secret
+              readOnly: true
+          resources:
+            {{- toYaml .Values.rdpgw.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            initialDelaySeconds: 3
+            periodSeconds: 10
+      volumes:
+        - name: conf
+          configMap:
+            name: rdpgw
+        - name: secret
+          secret:
+            secretName: rdpgw-signing
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rdpgw
+  namespace: {{ .Values.global.namespace }}
+spec:
+  selector:
+    app: rdpgw
+  ports:
+    - port: 443
+      targetPort: 8443
+      protocol: TCP
+{{- end }}

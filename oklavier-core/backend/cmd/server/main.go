@@ -870,6 +870,11 @@ func main() {
 	// browser only sees the PNG bytes after an ownership check on the cookie.
 	authenticated.Get("/sessions/:sessionId/screenshot", sessionHandler.GetSessionScreenshot)
 
+	// .rdp file generation for the native Oklavier Desktop client. The
+	// returned file embeds an rdpgw access token + smart card / USB
+	// redirection flags. The browser viewer (guacd) does NOT use this.
+	authenticated.Get("/sessions/:sessionId/rdp", sessionHandler.GetSessionRDPFile)
+
 	// Workspace favorites
 	authenticated.Post("/favorites", func(c *fiber.Ctx) error {
 		userID := c.Locals("user_id").(string)
