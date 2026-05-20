@@ -54,6 +54,10 @@ guacd:
   image:
     repository: ghcr.io/enzoamate/oklavier-guacd
     tag: "oklavier-channels"
+  # guacd log level (trace|debug|info|warning|error). Use debug to see
+  # the [guacurb] traces emitted by the Oklavier URBDRC bridge while
+  # bringing up Phase 1.1.1B-C. Empty = use the image's default ("info").
+  logLevel: "debug"
   resources:
     requests:
       cpu: 100m

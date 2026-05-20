@@ -1290,6 +1290,15 @@ function togglePeripheralRedirect(id, kind, label, on) {
     else stopFolderUpload(id);
   }
 
+  // === USB device — Phase 1.1.1B-D ===
+  // Send a Guacamole 'usbconnect' instruction (Oklavier downstream
+  // extension via PR #610) so guacd's URBDRC bridge can decide to open
+  // the URBDRC channel to the Windows VM.
+  if (kind === 'usb') {
+    if (on) startUsbRedirect(id);
+    else stopUsbRedirect(id);
+  }
+
   // === Geolocation — one-time permission probe ===
   if (kind === 'geolocation' && on && !peripheralsGeoEnabled) {
     if (navigator.geolocation) {
@@ -1420,6 +1429,120 @@ async function uploadDirHandle(dirHandle, basePath, state) {
       }
     }
   }
+}
+
+// === USB device redirect helpers (Phase 1.1.1B-D-1) ===
+//
+// We map the WebUSB device toggle to the 'usbconnect' / 'usbdisconnect'
+// Guacamole-protocol instructions added by Apache PR #610. The 'usbdata'
+// instructions for actual transfer payloads are wired in B-D-2 once we
+// confirm that 'usbconnect' arrives at our C-side handler.
+//
+// interface_data encoding format (matches PR #610 review thread):
+//   ifaceNum:class:subclass:protocol:ep1Num:ep1Dir:ep1Type:ep1Size;ep2...,iface2...
+// We build it from the WebUSB device's configurations[0].interfaces.
+
+var peripheralsUsbDevices = {}; // id -> { device, deviceId(string) }
+
+function findUsbDeviceById(id) {
+  // id is the modal id 'usb-<vid>-<pid>-<serial>'. Find a paired
+  // navigator.usb device that matches.
+  return navigator.usb.getDevices().then(function(devs) {
+    for (var i = 0; i < devs.length; i++) {
+      var d = devs[i];
+      var key = 'usb-' + d.vendorId + '-' + d.productId + '-' + (d.serialNumber || i);
+      if (key === id) return d;
+    }
+    return null;
+  });
+}
+
+function buildInterfaceData(usbDevice) {
+  // configurations[0] is the active configuration after open(); for
+  // most simple devices (printer, vendor-specific) there is only one.
+  var cfg = usbDevice.configurations && usbDevice.configurations[0];
+  if (!cfg) return '';
+  var ifaceParts = [];
+  for (var i = 0; i < cfg.interfaces.length; i++) {
+    var iface = cfg.interfaces[i];
+    var alt = iface.alternate;
+    var epParts = [];
+    for (var e = 0; e < alt.endpoints.length; e++) {
+      var ep = alt.endpoints[e];
+      // ep.endpointNumber 1..15, ep.direction 'in'|'out',
+      // ep.type 'bulk'|'interrupt'|'isochronous'|'control', ep.packetSize
+      epParts.push([ep.endpointNumber, ep.direction === 'in' ? 1 : 0, ep.type, ep.packetSize].join(':'));
+    }
+    ifaceParts.push([iface.interfaceNumber, alt.interfaceClass, alt.interfaceSubclass, alt.interfaceProtocol].join(':') + ';' + epParts.join(';'));
+  }
+  return ifaceParts.join(',');
+}
+
+async function startUsbRedirect(id) {
+  if (!guac || !connected || !navigator.usb) return;
+  var device = await findUsbDeviceById(id);
+  if (!device) {
+    console.warn('[usb] no paired WebUSB device for id ' + id);
+    return;
+  }
+  try {
+    if (!device.opened) await device.open();
+    if (device.configuration === null) await device.selectConfiguration(1);
+    // Don't claimInterface yet — wait for Windows to ask via control
+    // transfer. Some classes refuse to be claimed by a JS context that
+    // isn't actively transferring.
+
+    var deviceId = 'webusb:' + device.vendorId + ':' + device.productId
+                 + ':' + (device.serialNumber || 'noserial');
+    peripheralsUsbDevices[id] = { device: device, deviceId: deviceId };
+
+    var name = (device.productName || 'USB device') + (device.manufacturerName ? ' (' + device.manufacturerName + ')' : '');
+    var serial = device.serialNumber || '';
+    var ifaceData = buildInterfaceData(device);
+
+    // tunnel.sendMessage(opcode, ...args) is the only API in
+    // guacamole-common-js@1.5.0 for sending arbitrary opcodes. It
+    // handles the wire framing (length-prefixed UTF-8 parts + ';').
+    // The libguac server side parses 'usbconnect' as:
+    //   device_id, vendor_id, product_id, device_name, serial_number,
+    //   device_class, device_subclass, device_protocol, interface_data
+    var tunnel = guac.getTunnel ? guac.getTunnel() : (guac.tunnel || null);
+    if (!tunnel || typeof tunnel.sendMessage !== 'function') {
+      console.warn('[usb] no tunnel.sendMessage available — abort');
+      delete peripheralsEnabled[id];
+      refreshPeripheralsList();
+      return;
+    }
+    tunnel.sendMessage('usbconnect',
+      deviceId,
+      String(device.vendorId),
+      String(device.productId),
+      name,
+      serial,
+      String(device.deviceClass || 0),
+      String(device.deviceSubclass || 0),
+      String(device.deviceProtocol || 0),
+      ifaceData);
+    console.log('[usb] usbconnect sent via tunnel: ' + deviceId + ' (' + name + ')');
+  } catch (e) {
+    console.warn('[usb] start failed: ' + (e && e.message));
+    delete peripheralsEnabled[id];
+    refreshPeripheralsList();
+  }
+}
+
+function stopUsbRedirect(id) {
+  var entry = peripheralsUsbDevices[id];
+  if (!entry) return;
+  try {
+    var tunnel = guac.getTunnel ? guac.getTunnel() : (guac.tunnel || null);
+    if (tunnel && typeof tunnel.sendMessage === 'function') {
+      tunnel.sendMessage('usbdisconnect', entry.deviceId);
+    }
+  } catch (e) {}
+  try { if (entry.device.opened) entry.device.close(); } catch (e) {}
+  delete peripheralsUsbDevices[id];
+  console.log('[usb] usbdisconnect sent: ' + entry.deviceId);
 }
 
 function uploadFileToDrive(file, remotePath) {

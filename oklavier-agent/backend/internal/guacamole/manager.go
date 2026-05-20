@@ -421,6 +421,12 @@ func (m *Manager) buildParams(req CreateServerSessionRequest) map[string]string 
 		// Toggle is exposed in the Peripherals modal; declaring the channel
 		// here just unlocks it on the wire.
 		params["enable-audio-input"] = "true"
+		// USB device redirection — Oklavier downstream extension to guacd
+		// (see github.com/enzoamate/guacamole-server@oklavier-channels).
+		// Phase 1.1.1B-C: handlers and DVC plugin are wired; we use this
+		// stage to observe URBDRC traffic from the Windows VM in guacd
+		// logs. Stock upstream guacd ignores this parameter silently.
+		params["enable-usb-redirect"] = "true"
 		// Audio is enabled by declaring MIME types in the handshake
 		// console-audio is only for admin/console RDP sessions
 	case "vnc":
