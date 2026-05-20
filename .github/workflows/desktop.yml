@@ -1,0 +1,146 @@
+name: Desktop app CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'oklavier-desktop/**'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'oklavier-desktop/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+jobs:
+  # Cheap fast lane: every push runs this on Linux only. Catches typos in
+  # Rust + TypeScript before the more expensive Windows/macOS bundlers
+  # spin up.
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: oklavier-desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: tsc --noEmit
+        run: pnpm exec tsc --noEmit
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oklavier-desktop/src-tauri
+
+      # Linux deps for webkit (Tauri's webview). These are not needed on
+      # Windows / macOS bundlers — they have their own native webviews.
+      - name: apt deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+
+      - name: cargo check
+        working-directory: oklavier-desktop/src-tauri
+        run: cargo check --locked --all-targets
+
+      - name: cargo fmt --check
+        working-directory: oklavier-desktop/src-tauri
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        working-directory: oklavier-desktop/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  # Expensive lane: only on main / manual dispatch. Produces unsigned
+  # bundles for download from the workflow run artifacts. Code signing
+  # for Windows + Apple notarization comes in a follow-up workflow once
+  # we have the certificates in repo secrets.
+  bundle:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: msi,nsis
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundle: dmg,app
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bundle: deb,appimage
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: oklavier-desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oklavier-desktop/src-tauri
+          key: ${{ matrix.target }}
+
+      - name: apt deps (linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+
+      - name: tauri build
+        run: pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
+        env:
+          # Disable bundler signing for now. Real signing wires Apple
+          # notarization + Windows EV cert via repo secrets.
+          TAURI_SIGNING_PRIVATE_KEY: ''
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oklavier-desktop-${{ matrix.target }}
+          path: |
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.dmg
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
+          if-no-files-found: warn
+          retention-days: 14

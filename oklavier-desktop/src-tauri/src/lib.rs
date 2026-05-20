@@ -26,6 +26,16 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        // single-instance MUST be the first plugin. When a 2nd launch
+        // happens (e.g. user clicks oklavier:// from a browser), this
+        // callback fires in the running process instead of spawning a
+        // duplicate window. Required for the OIDC deep-link callback to
+        // come home to the right process.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            let _ = app
+                .get_webview_window("main")
+                .and_then(|w| w.set_focus().ok());
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::new().build())

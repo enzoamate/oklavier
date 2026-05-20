@@ -369,12 +369,18 @@ export default function WorkspacesPage() {
                   >
                     {t("profile.title")}
                   </a>
+                  <a
+                    href="/download"
+                    className="w-full block text-left px-4 py-2.5 text-sm text-white/70 hover:bg-white/5 transition-colors border-t border-white/10"
+                  >
+                    {t("download.menu") || "Télécharger Oklavier Desktop"}
+                  </a>
                   <button
                     onClick={async () => {
                       await signOut();
                       window.location.href = "/login";
                     }}
-                    className="w-full text-left px-4 py-2.5 text-sm text-red-400 hover:bg-white/5 transition-colors"
+                    className="w-full text-left px-4 py-2.5 text-sm text-red-400 hover:bg-white/5 transition-colors border-t border-white/10"
                   >
                     {t("auth.logout")}
                   </button>
