@@ -8,7 +8,7 @@
 //! is a credential-leak risk (the gateway token + VM password are inside).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::api;
@@ -48,7 +48,7 @@ fn write_temp_rdp(session_id: &str, body: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn spawn_rdp_client(path: &PathBuf) -> Result<(), String> {
+fn spawn_rdp_client(path: &Path) -> Result<(), String> {
     // mstsc.exe is in C:\Windows\System32 on every supported Windows
     // version. Using the full path avoids accidental PATH hijacks.
     let mut mstsc =
@@ -63,7 +63,7 @@ fn spawn_rdp_client(path: &PathBuf) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn spawn_rdp_client(path: &PathBuf) -> Result<(), String> {
+fn spawn_rdp_client(path: &Path) -> Result<(), String> {
     // `open <file>.rdp` dispatches to whichever app the user has set
     // as the default for .rdp — typically "Microsoft Remote Desktop"
     // from the App Store.
@@ -75,7 +75,7 @@ fn spawn_rdp_client(path: &PathBuf) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn spawn_rdp_client(path: &PathBuf) -> Result<(), String> {
+fn spawn_rdp_client(path: &Path) -> Result<(), String> {
     // xfreerdp accepts `/load:<file>` to read a .rdp file. wlfreerdp
     // works the same way under Wayland. Fall through if neither is in
     // PATH so the frontend can show a "please install xfreerdp" hint.
