@@ -58,7 +58,11 @@ pub struct StartResponse {
 #[tauri::command]
 pub fn login_start() -> Result<StartResponse, String> {
     let cfg = AppConfig::load();
-    tracing::info!("[auth] login_start dashboard={} redirect={}", cfg.dashboard_base, cfg.redirect_uri);
+    tracing::info!(
+        "[auth] login_start dashboard={} redirect={}",
+        cfg.dashboard_base,
+        cfg.redirect_uri
+    );
 
     let verifier = random_url_safe(64);
     let challenge = pkce_challenge(&verifier);
@@ -85,7 +89,10 @@ pub fn login_start() -> Result<StartResponse, String> {
             .map(|d| d.as_secs())
             .unwrap_or(0),
     };
-    PENDING.lock().map_err(|e| e.to_string())?.push(entry.clone());
+    PENDING
+        .lock()
+        .map_err(|e| e.to_string())?
+        .push(entry.clone());
     // Mirror to disk so a deep-link callback that spawns a fresh process
     // can still complete the exchange.
     if let Err(e) = persist_pending(&entry) {
@@ -104,7 +111,11 @@ struct TokenResponse {
 #[tauri::command]
 pub async fn login_complete(code: String, state: String) -> Result<(), String> {
     let cfg = AppConfig::load();
-    tracing::info!("[auth] login_complete code_len={} state_len={}", code.len(), state.len());
+    tracing::info!(
+        "[auth] login_complete code_len={} state_len={}",
+        code.len(),
+        state.len()
+    );
 
     let verifier = {
         let mut pending = PENDING.lock().map_err(|e| e.to_string())?;
@@ -121,7 +132,10 @@ pub async fn login_complete(code: String, state: String) -> Result<(), String> {
         }
     };
 
-    let url = format!("{}/api/auth/desktop/token", cfg.api_base.trim_end_matches('/'));
+    let url = format!(
+        "{}/api/auth/desktop/token",
+        cfg.api_base.trim_end_matches('/')
+    );
     let resp: TokenResponse = reqwest::Client::new()
         .post(&url)
         .json(&serde_json::json!({
@@ -138,7 +152,10 @@ pub async fn login_complete(code: String, state: String) -> Result<(), String> {
         .await
         .map_err(|e| format!("token parse: {e}"))?;
 
-    tracing::info!("[auth] tokens received, storing access_len={}", resp.access_token.len());
+    tracing::info!(
+        "[auth] tokens received, storing access_len={}",
+        resp.access_token.len()
+    );
     match store_token(KEYRING_ACCESS_KEY, &resp.access_token) {
         Ok(_) => tracing::info!("[auth] access_token stored"),
         Err(e) => tracing::error!("[auth] access_token store failed: {e}"),
@@ -167,7 +184,10 @@ pub(crate) async fn refresh_access_token() -> Result<String, String> {
     let cfg = AppConfig::load();
     let refresh = read_token(KEYRING_REFRESH_KEY).map_err(|_| "no refresh token".to_string())?;
 
-    let url = format!("{}/api/auth/desktop/refresh", cfg.api_base.trim_end_matches('/'));
+    let url = format!(
+        "{}/api/auth/desktop/refresh",
+        cfg.api_base.trim_end_matches('/')
+    );
     let resp: TokenResponse = reqwest::Client::new()
         .post(&url)
         .json(&serde_json::json!({ "refresh_token": refresh }))
@@ -235,8 +255,12 @@ fn tokens_path() -> Result<PathBuf, String> {
 }
 
 fn load_tokens() -> serde_json::Map<String, serde_json::Value> {
-    let Ok(p) = tokens_path() else { return Default::default() };
-    let Ok(data) = fs::read_to_string(&p) else { return Default::default() };
+    let Ok(p) = tokens_path() else {
+        return Default::default();
+    };
+    let Ok(data) = fs::read_to_string(&p) else {
+        return Default::default();
+    };
     serde_json::from_str(&data).unwrap_or_default()
 }
 
@@ -267,7 +291,9 @@ fn pending_path() -> Result<PathBuf, String> {
 
 fn load_pending_all() -> Vec<Pending> {
     let Ok(p) = pending_path() else { return vec![] };
-    let Ok(data) = fs::read_to_string(&p) else { return vec![] };
+    let Ok(data) = fs::read_to_string(&p) else {
+        return vec![];
+    };
     let entries: Vec<Pending> = serde_json::from_str(&data).unwrap_or_default();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -316,7 +342,10 @@ fn clear_pending(state: &str) -> Result<(), String> {
 
 fn store_token(key: &str, value: &str) -> Result<(), String> {
     let mut m = load_tokens();
-    m.insert(key.to_string(), serde_json::Value::String(value.to_string()));
+    m.insert(
+        key.to_string(),
+        serde_json::Value::String(value.to_string()),
+    );
     save_tokens(&m)
 }
 

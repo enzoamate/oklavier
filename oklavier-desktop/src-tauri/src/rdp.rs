@@ -66,7 +66,13 @@ fn inject_windows_credentials(body: &str, c: &RdpCredentials) -> Result<String, 
     // exactly what we want: stealing the file alone doesn't yield the
     // password.
     let mut out = String::with_capacity(body.len() + 256);
-    let strip = ["username:s:", "domain:s:", "password 51:b:", "prompt for credentials:", "clearpassword:s:"];
+    let strip = [
+        "username:s:",
+        "domain:s:",
+        "password 51:b:",
+        "prompt for credentials:",
+        "clearpassword:s:",
+    ];
     for line in body.lines() {
         if !strip.iter().any(|p| line.starts_with(p)) {
             out.push_str(line);
@@ -94,25 +100,32 @@ fn dpapi_protect(plaintext: &str) -> Result<String, String> {
 
     // UTF-16LE, NO trailing NUL — matches the format mstsc expects.
     let utf16: Vec<u16> = plaintext.encode_utf16().collect();
-    let bytes: &[u8] = unsafe {
-        std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2)
+    let bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2) };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr() as *mut u8,
     };
-    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 };
     let mut output = CRYPT_INTEGER_BLOB::default();
     unsafe {
         CryptProtectData(
             &input,
-            None,           // no display name
-            None,           // no extra entropy
-            None,           // reserved
-            None,           // no prompt struct
-            0,              // flags
+            None, // no display name
+            None, // no extra entropy
+            None, // reserved
+            None, // no prompt struct
+            0,    // flags
             &mut output,
-        ).map_err(|e| format!("CryptProtectData: {e}"))?;
+        )
+        .map_err(|e| format!("CryptProtectData: {e}"))?;
     }
     let blob = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
     let hex: String = blob.iter().map(|b| format!("{:02X}", b)).collect();
-    unsafe { let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(output.pbData as *mut std::ffi::c_void))); }
+    unsafe {
+        let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(
+            output.pbData as *mut std::ffi::c_void,
+        )));
+    }
     Ok(hex)
 }
 

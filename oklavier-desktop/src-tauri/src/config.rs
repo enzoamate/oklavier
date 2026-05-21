@@ -27,8 +27,12 @@ pub struct AppConfig {
     pub redirect_uri: String,
 }
 
-fn default_dashboard_base() -> String { String::new() }
-fn default_redirect_uri() -> String { "oklavier://auth-callback".to_string() }
+fn default_dashboard_base() -> String {
+    String::new()
+}
+fn default_redirect_uri() -> String {
+    "oklavier://auth-callback".to_string()
+}
 
 fn config_path() -> Option<PathBuf> {
     let mut p = dirs::data_local_dir()?;
@@ -41,7 +45,9 @@ fn config_path() -> Option<PathBuf> {
 impl AppConfig {
     pub fn load() -> Self {
         // Env override wins (dev / enterprise pre-config).
-        let env_base = std::env::var("OKLAVIER_BASE").ok().filter(|s| !s.is_empty());
+        let env_base = std::env::var("OKLAVIER_BASE")
+            .ok()
+            .filter(|s| !s.is_empty());
         if let Some(base) = env_base {
             return Self::from_base(&base);
         }
