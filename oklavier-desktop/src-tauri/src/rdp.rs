@@ -35,6 +35,10 @@ pub async fn open_session(
     session_id: String,
     creds: Option<RdpCredentials>,
 ) -> Result<String, String> {
+    // The Windows arm reassigns `body` after DPAPI-injecting creds; the
+    // Linux/macOS arms leave it untouched. The `mut` is therefore unused
+    // on non-Windows targets and clippy with `-D warnings` rejects that.
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut body = api::fetch_rdp(&session_id).await?;
     // On Windows we additionally inject the user's credentials into the
     // .rdp file itself — DPAPI-encrypted for the password — so mstsc

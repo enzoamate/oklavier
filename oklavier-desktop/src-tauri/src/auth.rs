@@ -45,7 +45,10 @@ struct Pending {
 
 const PENDING_TTL_SECS: u64 = 300;
 
-const KEYRING_SERVICE: &str = "io.oklavier.desktop";
+// KEYRING_SERVICE removed when we dropped the `keyring` crate in favor of
+// file-based token storage (Linux Secret Service was unreliable on a few
+// distros that ship with no D-Bus session). The two key names below are
+// now just on-disk filenames inside ~/.local/share/oklavier-desktop/.
 const KEYRING_ACCESS_KEY: &str = "access_token";
 const KEYRING_REFRESH_KEY: &str = "refresh_token";
 

@@ -29,7 +29,7 @@ pub struct Workspace {
 // SessionImage is the nested object the API returns under "image" inside
 // each session row — surface image_id explicitly so the UI can match
 // sessions to workspaces without poking into the flatten bag.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub struct SessionImage {
     #[serde(default)]
     pub image_id: String,
@@ -50,16 +50,6 @@ pub struct Session {
     pub image: SessionImage,
     #[serde(default, flatten)]
     pub extra: serde_json::Map<String, Value>,
-}
-
-impl Default for SessionImage {
-    fn default() -> Self {
-        SessionImage {
-            image_id: String::new(),
-            friendly_name: String::new(),
-            image_src: String::new(),
-        }
-    }
 }
 
 /// Internal helper: one shot of an authenticated request. Returns the

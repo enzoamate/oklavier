@@ -105,11 +105,4 @@ impl AppConfig {
         }
         Ok(cfg)
     }
-
-    /// True when the user still has to enter the Oklavier URL (no env
-    /// override, no persisted config). The boot flow uses this to decide
-    /// whether to show the Setup screen.
-    pub fn needs_setup(&self) -> bool {
-        self.api_base.is_empty()
-    }
 }
