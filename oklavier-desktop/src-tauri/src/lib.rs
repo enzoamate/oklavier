@@ -17,6 +17,15 @@ fn app_config() -> config::AppConfig {
     config::AppConfig::load()
 }
 
+/// Persist the Oklavier base URL the user enters on the Setup screen.
+/// Validation: must be a non-empty https:// (or http:// for dev) URL.
+/// Returns the normalized config so the JS view can swap to the login
+/// screen without re-fetching.
+#[tauri::command]
+fn setup_base(base: String) -> Result<config::AppConfig, String> {
+    config::AppConfig::save_base(&base)
+}
+
 /// Bridge JS console errors into Rust tracing so we can read them in
 /// /tmp/okd.log without poking at the webview devtools.
 #[tauri::command]
@@ -72,6 +81,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_config,
+            setup_base,
             client_log,
             auth::login_start,
             auth::login_complete,

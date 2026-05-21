@@ -115,6 +115,51 @@ function wireUserMenu() {
   });
 }
 
+async function showSetup() {
+  render(`
+    <div class="login">
+      <div class="login-card">
+        <img class="login-klogo" src="/img/klogo.svg" alt="Oklavier" />
+        <h2>Configurer Oklavier Desktop</h2>
+        <p>Indiquez l'adresse de votre instance Oklavier. Vous la retrouverez sur la page de connexion de votre dashboard.</p>
+        <form id="setup-form" class="setup-form" autocomplete="off">
+          <input
+            id="setup-input"
+            type="url"
+            placeholder="https://oklavier.example.com"
+            required
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+          <button type="submit" class="btn-primary">Continuer</button>
+        </form>
+        <p id="setup-error" class="setup-error" hidden></p>
+      </div>
+    </div>
+  `);
+  const form = document.getElementById("setup-form") as HTMLFormElement;
+  const input = document.getElementById("setup-input") as HTMLInputElement;
+  const errEl = document.getElementById("setup-error") as HTMLParagraphElement;
+  input.focus();
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    errEl.hidden = true;
+    try {
+      const cfg = await invoke<AppConfig>("setup_base", { base: input.value });
+      (window as any).__OKLAVIER_BASE__ = cfg.api_base;
+      // After setup the user might already have tokens (env-var bootstrap)
+      // but the common case is fresh install → go straight to login.
+      const token = await invoke<string | null>("current_token");
+      if (token) { await loadIdentity(); showWorkspaces(); }
+      else showLogin();
+    } catch (err) {
+      errEl.textContent = String(err);
+      errEl.hidden = false;
+    }
+  });
+}
+
 async function showLogin() {
   render(`
     <div class="login">
@@ -424,10 +469,15 @@ async function boot() {
     }
   });
 
-  try {
-    const cfg = await invoke<AppConfig>("app_config");
-    (window as any).__OKLAVIER_BASE__ = cfg.api_base;
-  } catch {}
+  let cfg: AppConfig | null = null;
+  try { cfg = await invoke<AppConfig>("app_config"); } catch {}
+  if (!cfg || !cfg.api_base) {
+    // Generic .msi / .deb: first launch with no env-var override and no
+    // persisted config — ask the operator's URL before anything else.
+    showSetup();
+    return;
+  }
+  (window as any).__OKLAVIER_BASE__ = cfg.api_base;
 
   const token = await invoke<string | null>("current_token");
   if (token) {

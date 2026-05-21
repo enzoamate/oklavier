@@ -338,6 +338,37 @@ body {
 }
 .login-logo { width: 200px; }
 .login-klogo { width: 72px; height: 72px; filter: drop-shadow(0 8px 24px rgba(112,150,255,0.35)); }
+
+/* First-launch URL prompt: same visual language as the login card. */
+.setup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+}
+.setup-form input {
+  background: rgba(255,255,255,0.05);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  border-radius: 10px;
+  padding: 11px 14px;
+  font-size: 13px;
+  outline: none;
+  text-align: center;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+.setup-form input:focus {
+  border-color: var(--brand-blue);
+  box-shadow: 0 0 0 3px rgba(112,150,255,0.20);
+}
+.setup-form .btn-primary { margin-top: 0; }
+.setup-error {
+  font-size: 12px;
+  color: var(--danger);
+  margin: 6px 0 0;
+  text-align: center;
+}
 .login-card h2 {
   margin: 0;
   font-size: 20px;
