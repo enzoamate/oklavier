@@ -596,6 +596,10 @@ func main() {
 	// to satisfy AuthRequired with.
 	api.Post("/auth/desktop/token", sessionHandler.IssueDesktopTokens)
 	api.Post("/auth/desktop/refresh", sessionHandler.RefreshDesktopTokens)
+	// Desktop auto-update manifest — public so unauth'd clients can poll
+	// for new versions on startup. Proxies the operator's pinned
+	// Tauri-format JSON (signed Ed25519 per platform).
+	api.Get("/desktop/update.json", handlers.GetDesktopUpdateManifest)
 
 	// OIDC handler
 	oidcHandler := &handlers.OIDCHandler{DB: database, SecureCookie: secureCookie, FrontendURL: frontendURL}

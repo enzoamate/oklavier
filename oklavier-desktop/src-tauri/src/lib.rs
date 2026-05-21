@@ -9,6 +9,7 @@ mod api;
 mod auth;
 mod config;
 mod rdp;
+mod update;
 
 use tauri::Manager;
 
@@ -66,6 +67,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // Deep-link callbacks (oklavier://auth-callback?...) land here
             // on Linux/macOS. Windows registers the scheme through the MSI
@@ -94,6 +96,8 @@ pub fn run() {
             api::list_favorites,
             api::toggle_favorite,
             rdp::open_session,
+            update::check_for_update,
+            update::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

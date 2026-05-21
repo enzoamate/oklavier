@@ -96,6 +96,12 @@ spec:
             - name: OKLAVIER_RDPGW_HOST
               value: {{ .Values.rdpgw.gatewayAddress | quote }}
             {{- end }}
+            {{- if .Values.desktop.manifestUrl }}
+            # Desktop auto-update channel — Go API proxies this URL on
+            # GET /api/desktop/update.json. See helm values.yaml > desktop.
+            - name: OKLAVIER_DESKTOP_MANIFEST_URL
+              value: {{ .Values.desktop.manifestUrl | quote }}
+            {{- end }}
             - name: VALKEY_URL
               value: "oklavier-valkey:6379"
             {{- if .Values.mtls.enabled }}

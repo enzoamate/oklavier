@@ -51,6 +51,20 @@ rdpgw:
   # `gatewayhostname`). Same as `ingress.host` in single-domain
   # deployments — the edge nginx routes /remoteDesktopGateway/* here.
   gatewayAddress: "gateway.example.com"
+
+# Desktop client auto-update channel for this Oklavier deployment.
+# Empty `manifestUrl` disables auto-update (the desktop client treats
+# /api/desktop/update.json's 404 as "no update available"). When set,
+# the Go API proxies this URL on every client startup poll. Pin to a
+# tagged release in your fork to keep your fleet on a known-good
+# version; rotate via `helm upgrade --set desktop.manifestUrl=…`.
+# Auto-update prompts the user, downloads the signed installer, and
+# replaces the running binary. Signature verification uses the
+# Ed25519 public key baked into the desktop client at build time;
+# a compromised operator API cannot push an arbitrary executable.
+desktop:
+  # e.g. "https://github.com/enzoamate/oklavier/releases/download/desktop-v0.2.0/latest.json"
+  manifestUrl: ""
   resources:
     requests:
       cpu: 50m

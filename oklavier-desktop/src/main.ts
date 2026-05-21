@@ -486,6 +486,49 @@ async function boot() {
   } else {
     showLogin();
   }
+
+  // Fire-and-forget update check. We don't block the UI on it — if a
+  // new version is published by the operator the modal appears as soon
+  // as the manifest fetch lands (typically <300ms). On a no-update or
+  // a connectivity failure the call silently returns null.
+  checkUpdate().catch(() => { /* swallow — update is best-effort */ });
+}
+
+interface UpdateInfo { version: string; current: string; notes?: string | null; }
+
+async function checkUpdate() {
+  const info = await invoke<UpdateInfo | null>("check_for_update");
+  if (!info) return;
+  showUpdateModal(info);
+}
+
+function showUpdateModal(info: UpdateInfo) {
+  const modal = document.createElement("div");
+  modal.className = "update-modal";
+  modal.innerHTML = `
+    <div class="update-modal-backdrop"></div>
+    <div class="update-modal-card">
+      <img class="update-modal-icon" src="/img/klogo.svg" alt="" />
+      <h3>Mise à jour disponible</h3>
+      <p class="update-modal-versions">
+        Vous utilisez <code>${escape(info.current)}</code>, votre administrateur recommande <code>${escape(info.version)}</code>.
+      </p>
+      ${info.notes ? `<pre class="update-modal-notes">${escape(info.notes)}</pre>` : ""}
+      <div class="update-modal-actions">
+        <button type="button" class="btn-secondary" data-action="later">Plus tard</button>
+        <button type="button" class="btn-primary" data-action="install">Installer maintenant</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelector('[data-action="later"]')!.addEventListener("click", () => modal.remove());
+  modal.querySelector('[data-action="install"]')!.addEventListener("click", async () => {
+    const card = modal.querySelector(".update-modal-card") as HTMLDivElement;
+    card.classList.add("installing");
+    card.querySelector("h3")!.textContent = "Installation…";
+    try { await invoke("install_update"); }
+    catch (e) { toast("Échec de la mise à jour : " + e); modal.remove(); }
+  });
 }
 
 async function loadIdentity() {

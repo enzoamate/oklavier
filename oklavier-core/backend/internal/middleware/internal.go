@@ -21,6 +21,7 @@ var internalOnlyPublicPrefixes = []string{
 	"/api/auth/providers", // public listing of OIDC providers (login screen)
 	"/api/login_settings", // public branding
 	"/api/branding",       // public branding
+	"/api/desktop/update.json", // desktop auto-update manifest, hit pre-login
 }
 
 // InternalOnly validates that the request comes from the Next.js proxy
