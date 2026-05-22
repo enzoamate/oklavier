@@ -143,16 +143,12 @@ jobs:
         with:
           name: oklavier-desktop-${{ matrix.target }}
           path: |
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi.sig
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe.sig
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.dmg
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.dmg.sig
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage.sig
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
-            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb.sig
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.dmg*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.app.tar.gz*
           if-no-files-found: warn
           retention-days: 14
 
@@ -185,37 +181,61 @@ jobs:
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           DOWNLOAD_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
 
-          # Find the bundles + their .sig files. Tauri emits one .sig
-          # per installer; we read it and embed it inline as the
-          # `signature` field of the manifest.
-          msi=$(find dist -name '*.msi' | head -1)
-          msi_sig=$(cat "${msi}.sig")
-          dmg=$(find dist -name '*.dmg' | head -1)
-          dmg_sig=$(cat "${dmg}.sig")
-          deb=$(find dist -name '*.deb' | head -1)
-          deb_sig=$(cat "${deb}.sig")
+          echo "== Files in dist =="
+          find dist -type f | sort
 
-          cat > latest.json <<JSON
-          {
-            "version": "${VERSION}",
-            "notes": "Voir les notes de release sur GitHub.",
-            "pub_date": "${NOW}",
-            "platforms": {
-              "windows-x86_64": {
-                "signature": "${msi_sig}",
-                "url": "${DOWNLOAD_BASE}/$(basename "$msi")"
-              },
-              "darwin-aarch64": {
-                "signature": "${dmg_sig}",
-                "url": "${DOWNLOAD_BASE}/$(basename "$dmg")"
-              },
-              "linux-x86_64": {
-                "signature": "${deb_sig}",
-                "url": "${DOWNLOAD_BASE}/$(basename "$deb")"
-              }
-            }
+          # Tauri 2 with `bundle.createUpdaterArtifacts: true` emits a
+          # .sig next to each updater-eligible installer. The bundle
+          # variant Tauri picks is platform-dependent (NSIS .exe on
+          # Windows, .app.tar.gz on macOS, .AppImage / .deb on Linux),
+          # so we pick the FIRST .sig we find per platform and link
+          # the installer file it sits next to.
+          pick() {
+            # $1: extension to filter the search to (e.g. exe, msi, dmg, deb, AppImage, app.tar.gz)
+            # Returns the path of the first matching installer that has a .sig sibling.
+            find dist -name "*.$1" -not -name "*.sig" | while read f; do
+              [ -f "${f}.sig" ] && echo "$f" && break
+            done
           }
-          JSON
+
+          win=$(pick exe); [ -z "$win" ] && win=$(pick msi)
+          mac=$(pick "app.tar.gz"); [ -z "$mac" ] && mac=$(pick dmg)
+          lin=$(pick "AppImage.tar.gz"); [ -z "$lin" ] && lin=$(pick AppImage)
+          [ -z "$lin" ] && lin=$(pick deb)
+
+          for v in win mac lin; do
+            eval "f=\$$v"
+            if [ -z "$f" ]; then
+              echo "::error::no signed installer found for $v"
+              exit 1
+            fi
+            echo "$v -> $f (sig: $(stat -c%s "$f.sig") bytes)"
+          done
+
+          # Tauri's .sig file is plain text (one-line minisign block)
+          win_sig=$(cat "${win}.sig")
+          mac_sig=$(cat "${mac}.sig")
+          lin_sig=$(cat "${lin}.sig")
+
+          # Use jq to handle the JSON quoting safely (sigs contain
+          # base64 + newlines that would break heredoc interpolation).
+          jq -n \
+            --arg version "$VERSION" \
+            --arg pub_date "$NOW" \
+            --arg win_url "${DOWNLOAD_BASE}/$(basename "$win")" \
+            --arg win_sig "$win_sig" \
+            --arg mac_url "${DOWNLOAD_BASE}/$(basename "$mac")" \
+            --arg mac_sig "$mac_sig" \
+            --arg lin_url "${DOWNLOAD_BASE}/$(basename "$lin")" \
+            --arg lin_sig "$lin_sig" \
+            '{version: $version, notes: "See the GitHub release notes.", pub_date: $pub_date, platforms: {
+              "windows-x86_64": {signature: $win_sig, url: $win_url},
+              "darwin-aarch64": {signature: $mac_sig, url: $mac_url},
+              "linux-x86_64":   {signature: $lin_sig, url: $lin_url}
+            }}' > latest.json
+
+          echo "== latest.json =="
+          cat latest.json
           echo "tag=$TAG" >>"$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
