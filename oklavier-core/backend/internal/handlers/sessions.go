@@ -1054,6 +1054,25 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 	}
 	w("promptcredentialonce:i:0")
 
+	// Audit trail — every .rdp fetch is recorded with the user, session,
+	// and gateway mode. Red-team / forensic teams use this to reconcile
+	// a tunnel back to who opened the desktop client (the .rdp body
+	// itself is never persisted, only the access record).
+	mode := "direct"
+	if gatewayMode {
+		mode = "gateway"
+	}
+	userEmail, _ := c.Locals("user_email").(string)
+	h.DB.LogAudit(
+		authUserID,
+		userEmail,
+		"rdp_fetched",
+		"workspace_session",
+		sessionID,
+		fmt.Sprintf("mode=%s host=%s", mode, vmHostPort),
+		c.IP(),
+	)
+
 	c.Set("Content-Type", "application/rdp")
 	c.Set("Content-Disposition",
 		fmt.Sprintf(`attachment; filename="oklavier-%s.rdp"`, sessionID))
