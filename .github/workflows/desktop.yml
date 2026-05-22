@@ -249,6 +249,7 @@ jobs:
             dist/**/*.dmg
             dist/**/*.AppImage
             dist/**/*.deb
+            dist/**/*.app.tar.gz
             latest.json
           draft: false
           prerelease: false
