@@ -446,6 +446,19 @@ func main() {
 	app := fiber.New(fiber.Config{
 		AppName:   "Oklavier API",
 		BodyLimit: 10 * 1024 * 1024, // 10MB max request body
+		// Trust the chart's edge nginx + the Next.js BFF so c.IP() returns
+		// the real WAN client IP (resolved from X-Forwarded-For) instead of
+		// the pod IP. The PAA-token mint embeds this IP and rdpgw verifies
+		// it on tunnel open. Restrict the CIDR set to your cluster's pod
+		// network in prod (kubeadm = 10.0.0.0/8, Antrea/Calico = 172.16/12,
+		// kind = 10.244/16); a wider range opens spoofing.
+		EnableTrustedProxyCheck: true,
+		TrustedProxies: []string{
+			"10.0.0.0/8",
+			"172.16.0.0/12",
+			"192.168.0.0/16",
+		},
+		ProxyHeader: "X-Forwarded-For",
 	})
 
 	// Structured JSON logs with request_id (correlated to handler logs by Locals).

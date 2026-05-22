@@ -1,0 +1,160 @@
+{{- if .Values.networkPolicy.enabled }}
+#
+# NetworkPolicy bundle — default-deny ingress + scoped allow-list.
+# Stops lateral movement: a compromised pod can no longer talk to any
+# other pod in the cluster unless explicitly allowed by one of the
+# rules below.
+#
+# Egress is intentionally NOT restricted. Tightening egress (DB hosts,
+# Keycloak, GitHub releases manifest, OIDC discovery, agent endpoints,
+# KubeVirt VM IPs) is the next iteration once we settle on the prod
+# IP plan; default-deny-egress without that breaks half the runtime.
+#
+# Caveat: the cluster CNI must support NetworkPolicy (Antrea, Calico,
+# Cilium, etc.). Default kubenet on cloud providers does not — set
+# `networkPolicy.enabled: false` for those.
+#
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oklavier-default-deny
+  namespace: {{ include "oklavier.namespace" . }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Edge nginx accepts traffic from anywhere (the LoadBalancer / Ingress).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oklavier-gateway-ingress
+  namespace: {{ include "oklavier.namespace" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app: oklavier-gateway
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 80
+          protocol: TCP
+---
+# Next.js front: hit only by the chart edge nginx (oklavier-gateway).
+# No direct external port — the LoadBalancer goes to gateway, not front.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oklavier-front-ingress
+  namespace: {{ include "oklavier.namespace" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app: oklavier-front
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: oklavier-gateway
+      ports:
+        - port: 3000
+          protocol: TCP
+---
+# Go API: hit only by the BFF (Next.js front) + by the chart edge nginx
+# for the few /api routes that are public (auth/desktop/token, branding,
+# update.json…). NEVER from the wider cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oklavier-api-ingress
+  namespace: {{ include "oklavier.namespace" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app: oklavier-api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: oklavier-front
+        - podSelector:
+            matchLabels:
+              app: oklavier-gateway
+      ports:
+        - port: 8080
+          protocol: TCP
+    # Agents reach the API directly with their X-Agent-Token. They live
+    # in a separate namespace (oklavier-agent) so we open by namespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: oklavier-agent
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# CNPG postgres: API only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oklavier-db-ingress
+  namespace: {{ include "oklavier.namespace" . }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: oklavier-db
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: oklavier-api
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+# Valkey: API only (cache + rate limiter).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oklavier-valkey-ingress
+  namespace: {{ include "oklavier.namespace" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app: oklavier-valkey
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: oklavier-api
+      ports:
+        - port: 6379
+          protocol: TCP
+{{- if .Values.rdpgw.enabled }}
+---
+# rdpgw: hit only by the edge nginx (oklavier-gateway). No direct
+# external port. The PAA token is the auth — but defense in depth
+# means an attacker who lands in some-other-pod cannot poke rdpgw.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rdpgw-ingress
+  namespace: {{ include "oklavier.namespace" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app: rdpgw
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: oklavier-gateway
+      ports:
+        - port: 8443
+          protocol: TCP
+{{- end }}
+{{- end }}

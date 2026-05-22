@@ -87,11 +87,14 @@ data:
       # PAATokenEncryptionKey is unused (we sign, do not encrypt) but rdpgw
       # auto-generates a random per-pod value when empty.
       #
-      # VerifyClientIp would compare the TCP source IP with the JWT's
-      # clientIp claim. We can't know the user's WAN IP at mint time
-      # (NAT, mobile, proxy), so we leave the claim empty and disable
-      # the check. The PAA signature + short TTL remain the security anchor.
-      VerifyClientIp: false
+      # VerifyClientIp ON: the .rdp file becomes useless to anyone who isn't
+      # behind the same NAT egress as the user who fetched it. The API stamps
+      # `clientIp` into the PAA at mint time (resolved via Fiber's
+      # TrustedProxyConfig so it sees the real WAN IP, not the edge nginx).
+      # The 5-min TTL + the unguessable Rdg-Connection-Id are the other two
+      # layers; together they replace what a code-signed installer would
+      # cover for an EV-certified Tauri build.
+      VerifyClientIp: true
 ---
 apiVersion: apps/v1
 kind: Deployment

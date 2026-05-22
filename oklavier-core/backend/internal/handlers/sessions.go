@@ -969,7 +969,7 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
 	gatewayToken := ""
 	gatewayMode := false
-	if t, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, 0); err == nil {
+	if t, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, c.IP(), 0); err == nil {
 		gatewayToken = t
 		gatewayMode = true
 	} else {

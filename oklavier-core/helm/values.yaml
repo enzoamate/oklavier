@@ -3,6 +3,13 @@
 global:
   namespace: oklavier
 
+# NetworkPolicy bundle — default-deny ingress for every pod + scoped
+# allow-list per role. Requires a CNI that enforces NetworkPolicy
+# (Antrea, Calico, Cilium). Default cloud kubenet ignores them silently
+# so leave this off for managed-vanilla GKE-Autopilot / EKS-VPC-CNI.
+networkPolicy:
+  enabled: true
+
 # Edge nginx (oklavier-gateway) — single in-cluster entry that routes
 # /remoteDesktopGateway/, /rpc/, /KdcProxy to rdpgw and everything else
 # to the Next.js front / Go API. We run our own because Node.js rejects

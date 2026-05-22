@@ -150,11 +150,19 @@ type RDPGatewayClaims struct {
 // shape `bolkedebruin/rdpgw` expects: HS256, iss=rdpgw, aud=rdpgw-paa,
 // signed with the shared `Security.PAATokenSigningKey`.
 //
+// `clientIP` is the public IP of the user making the request (typically
+// `c.IP()` on the Fiber side, resolved against the API's TrustedProxies
+// list so a forwarded address from the edge nginx wins over the pod IP).
+// When non-empty, rdpgw's `Security.VerifyClientIp: true` rejects any
+// tunnel attempt that doesn't originate from the same IP within the
+// TTL — turning a stolen .rdp file into a paperweight unless the
+// attacker also shares the user's NAT egress.
+//
 // Default TTL is 5 minutes — matches upstream's GeneratePAAToken; the
 // token only needs to live long enough for the RDP client to read the
 // .rdp file and complete the gateway handshake. Re-mint on every
 // `/sessions/:id/rdp` request.
-func GenerateRDPGatewayToken(userID, vmHost string, ttl time.Duration) (string, error) {
+func GenerateRDPGatewayToken(userID, vmHost, clientIP string, ttl time.Duration) (string, error) {
 	if len(rdpgwSecret) == 0 {
 		return "", fmt.Errorf("rdpgw secret not configured")
 	}
@@ -164,7 +172,7 @@ func GenerateRDPGatewayToken(userID, vmHost string, ttl time.Duration) (string, 
 	now := time.Now()
 	claims := RDPGatewayClaims{
 		RemoteServer: vmHost,
-		ClientIP:     "",
+		ClientIP:     clientIP,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        uuid.New().String(),
 			Issuer:    "rdpgw",
