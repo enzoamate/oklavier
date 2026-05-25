@@ -31,6 +31,7 @@ import (
 	"oklavier-agent/internal/heartbeat"
 	mtlsLib "oklavier-agent/internal/mtls"
 	"oklavier-agent/internal/provisioner"
+	"oklavier-agent/internal/tse"
 )
 
 // coreHTTPClient is the singleton http.Client used for agent→core calls
@@ -346,6 +347,14 @@ func main() {
 	// Start heartbeat to control plane
 	hb := heartbeat.New(controlPlane, agentToken, agentName, region, namespace, publicURL, prov, guacManager)
 	go hb.Start()
+
+	// TSE multi-user pool driver (issue #47, Phase 1). Reads
+	// OKLAVIER_TSE_HOSTS (`<host_id>=<vm_address>,...`) and starts a
+	// 5-second heartbeat loop per host. Empty env = no TSE hosts on this
+	// agent (the loop never starts).
+	if drv := tse.New(controlPlane, agentToken, coreHTTPClient); drv != nil {
+		drv.Start()
+	}
 
 	// Multi-region gateway enrollment (issue #55). When
 	// OKLAVIER_GATEWAY_HOSTNAME is set, generate-or-load a per-agent

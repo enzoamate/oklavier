@@ -114,6 +114,8 @@ spec:
               value: {{ .Values.agent.gatewayLoadbalancerIP | default "" | quote }}
             - name: OKLAVIER_GATEWAY_KEY_PATH
               value: "/var/lib/oklavier-agent/gateway-signing.key"
+            - name: OKLAVIER_TSE_HOSTS
+              value: {{ .Values.agent.tseHosts | default "" | quote }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           livenessProbe:

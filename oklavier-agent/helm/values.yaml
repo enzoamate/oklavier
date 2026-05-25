@@ -20,6 +20,13 @@ agent:
   # env vars).
   gatewayHostname: ""
   gatewayLoadbalancerIP: ""
+  # TSE multi-user pool driver (issue #47, Phase 1). Comma-separated
+  # `<host_id>=<vm_address>` pairs the agent monitors. host_id is the
+  # UUID emitted by POST /api/admin/tse/hosts/register; vm_address is
+  # the WinRM-reachable address of the Windows Server TSE host
+  # (typically `<host>:5985` or `<host>:5986`). Empty = no TSE hosts
+  # on this agent.
+  tseHosts: ""
 
 # Per-region RD Gateway stack (issue #56). When enabled, deploys:
 #   - oklavier-agent-gateway-key (Secret): random 32-char HMAC key
