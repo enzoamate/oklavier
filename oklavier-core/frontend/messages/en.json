@@ -380,6 +380,17 @@
       "deleted": "Agent deleted",
       "created": "Agent registered"
     },
+    "regions": {
+      "title": "Regions & gateways",
+      "subtitle": "Regional RD gateways declared by agents",
+      "empty": "No agent registered yet",
+      "agents": "agent(s)",
+      "enrolled": "enrolled",
+      "pending": "pending",
+      "gateway_hostnames": "Gateway hostnames",
+      "agents_in_region": "Agents in this region",
+      "not_enrolled": "Not enrolled"
+    },
     "clusters": {
       "title": "Kubernetes Clusters",
       "subtitle": "{{count}} cluster(s) configured",

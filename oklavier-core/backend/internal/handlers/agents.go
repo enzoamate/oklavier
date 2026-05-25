@@ -196,9 +196,18 @@ func (h *AgentHandler) ListAgents(c *fiber.Ctx) error {
 	// Query with pagination — note: NO `token` column in the select list.
 	var query string
 	var args []interface{}
+	// Gateway columns surfaced for the /admin/regions view (issue #58).
+	// `gateway_hostname` empty + state='pending' means the agent has not
+	// yet enrolled a regional gateway. The signing-key ciphertext is
+	// intentionally NOT exposed — admins see hostname + LB IP + state,
+	// nothing that could be replayed.
 	baseSelect := `SELECT id, name, region, namespace, COALESCE(endpoint,'') as endpoint, COALESCE(public_url,'') as public_url, status,
 		COALESCE(total_nodes,0) as total_nodes, COALESCE(total_cpu,'0') as total_cpu, COALESCE(total_memory,'0') as total_memory,
-		COALESCE(active_sessions,0) as active_sessions, COALESCE(version,'') as version, last_heartbeat, created_at FROM agent`
+		COALESCE(active_sessions,0) as active_sessions, COALESCE(version,'') as version, last_heartbeat, created_at,
+		COALESCE(gateway_hostname,'') as gateway_hostname,
+		COALESCE(gateway_loadbalancer_ip,'') as gateway_loadbalancer_ip,
+		COALESCE(gateway_state,'pending') as gateway_state
+		FROM agent`
 
 	if req.Search != "" {
 		query = fmt.Sprintf(`%s WHERE name ILIKE $1 OR region ILIKE $1 ORDER BY created_at LIMIT %d OFFSET %d`, baseSelect, req.PerPage, offset)

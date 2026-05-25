@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Users, Play, ArrowLeft, Image, Shield, KeyRound, UsersRound, Loader2, Server, ScrollText, LayoutDashboard, User, Palette, HardDrive, Video, Activity, Link as LinkIcon, Download } from "lucide-react";
+import { Users, Play, ArrowLeft, Image, Shield, KeyRound, UsersRound, Loader2, Server, ScrollText, LayoutDashboard, User, Palette, HardDrive, Video, Activity, Link as LinkIcon, Download, Globe2 } from "lucide-react";
 import { useSession, signOut } from "@/lib/auth-client";
 import { useEffect } from "react";
 import { LangSwitcher } from "@/components/lang-switcher";
@@ -24,6 +24,7 @@ function useNavSections(t: (key: string) => string) {
         { href: "/admin/workspaces", label: t("admin.workspaces.title"), icon: Image },
         { href: "/admin/sessions", label: t("admin.sessions.title"), icon: Play },
         { href: "/admin/agents", label: t("admin.agents.title"), icon: Server },
+        { href: "/admin/regions", label: t("admin.regions.title"), icon: Globe2 },
         { href: "/admin/recordings", label: t("admin.recordings.title"), icon: Video },
       ],
     },

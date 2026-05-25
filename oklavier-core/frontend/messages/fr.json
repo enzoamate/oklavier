@@ -380,6 +380,17 @@
       "deleted": "Agent supprimé",
       "created": "Agent enregistré"
     },
+    "regions": {
+      "title": "Régions & passerelles",
+      "subtitle": "Vue des passerelles RD régionales déclarées par les agents",
+      "empty": "Aucun agent enregistré pour l'instant",
+      "agents": "agent(s)",
+      "enrolled": "enrôlé(s)",
+      "pending": "en attente",
+      "gateway_hostnames": "Hostnames de la passerelle",
+      "agents_in_region": "Agents dans cette région",
+      "not_enrolled": "Pas enrôlé"
+    },
     "clusters": {
       "title": "Clusters Kubernetes",
       "subtitle": "{{count}} cluster(s) configuré(s)",
