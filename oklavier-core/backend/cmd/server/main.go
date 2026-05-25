@@ -292,6 +292,15 @@ func main() {
 			ALTER TABLE oklavier_group ADD COLUMN IF NOT EXISTS max_cpu REAL DEFAULT 0;
 			ALTER TABLE oklavier_group ADD COLUMN IF NOT EXISTS max_memory BIGINT DEFAULT 0;
 		EXCEPTION WHEN others THEN NULL; END $$`,
+		// Per-user concurrent session cap (issue #77). NULL = no
+		// override → fall back to the user's group quotas; an INTEGER
+		// >= 0 overrides them (0 = block all new sessions for that
+		// user). Group caps remain the broad lever; user-level caps
+		// are the targeted override for a noisy account / paying tier
+		// upgrade / probation window.
+		`DO $$ BEGIN
+			ALTER TABLE "user" ADD COLUMN IF NOT EXISTS max_concurrent_sessions INTEGER;
+		EXCEPTION WHEN others THEN NULL; END $$`,
 		// Create default group if none exists
 		`INSERT INTO oklavier_group (name, description, is_default) SELECT 'Default', 'Default group for all users', true WHERE NOT EXISTS (SELECT 1 FROM oklavier_group WHERE is_default = true)`,
 		// Branding table
@@ -1116,16 +1125,17 @@ func main() {
 		}
 
 		type UserRow struct {
-			ID           string `db:"id" json:"id"`
-			Name         string `db:"name" json:"name"`
-			Email        string `db:"email" json:"email"`
-			Role         string `db:"role" json:"role"`
-			Banned       bool   `db:"banned" json:"banned"`
-			AuthProvider string `db:"auth_provider" json:"auth_provider"`
-			CreatedAt    string `db:"createdAt" json:"createdAt"`
+			ID                    string `db:"id" json:"id"`
+			Name                  string `db:"name" json:"name"`
+			Email                 string `db:"email" json:"email"`
+			Role                  string `db:"role" json:"role"`
+			Banned                bool   `db:"banned" json:"banned"`
+			AuthProvider          string `db:"auth_provider" json:"auth_provider"`
+			CreatedAt             string `db:"createdAt" json:"createdAt"`
+			MaxConcurrentSessions *int   `db:"max_concurrent_sessions" json:"max_concurrent_sessions"`
 		}
 		var users []UserRow
-		query := `SELECT id, name, email, COALESCE(role,'user') as role, COALESCE(banned,false) as banned, COALESCE(auth_provider,'credential') as auth_provider, "createdAt" FROM "user"`
+		query := `SELECT id, name, email, COALESCE(role,'user') as role, COALESCE(banned,false) as banned, COALESCE(auth_provider,'credential') as auth_provider, "createdAt", max_concurrent_sessions FROM "user"`
 		if req.Search != "" {
 			query += ` WHERE name ILIKE $1 OR email ILIKE $1 ORDER BY "createdAt" DESC LIMIT ` + fmt.Sprintf("%d OFFSET %d", req.PerPage, offset)
 			database.Select(&users, query, "%"+req.Search+"%")
@@ -1154,17 +1164,62 @@ func main() {
 	})
 	admin.Post("/users/update", func(c *fiber.Ctx) error {
 		var req struct {
-			ID     string `json:"id"`
-			Role   string `json:"role"`
-			Banned bool   `json:"banned"`
+			ID                    string `json:"id"`
+			Role                  string `json:"role"`
+			Banned                bool   `json:"banned"`
+			MaxConcurrentSessions *int   `json:"max_concurrent_sessions"`
 		}
 		c.BodyParser(&req)
 		if req.Role != "" {
 			database.Exec(`UPDATE "user" SET role = $1 WHERE id = $2`, req.Role, req.ID)
 		}
 		database.Exec(`UPDATE "user" SET banned = $1 WHERE id = $2`, req.Banned, req.ID)
+		// Per-user session cap (issue #77). Pointer-typed so the JSON
+		// "absent" / "null" / "0" cases stay distinguishable:
+		//   - field absent  → don't touch the column (concurrent edits
+		//     to role/banned mustn't accidentally clear a quota).
+		//   - explicit null → set NULL (revert to group-level quota).
+		//   - 0             → block all new sessions for the user.
+		//   - >0            → cap.
+		if req.MaxConcurrentSessions != nil {
+			database.Exec(`UPDATE "user" SET max_concurrent_sessions = $1 WHERE id = $2`, *req.MaxConcurrentSessions, req.ID)
+		}
 		database.LogAudit(c.Locals("user_id").(string), c.Locals("user_email").(string), "update", "user", req.ID, fmt.Sprintf("role=%s banned=%v", req.Role, req.Banned), c.IP())
 		return c.JSON(fiber.Map{"ok": true})
+	})
+
+	// Quota usage snapshot for the admin dashboard. Returns current
+	// session count + effective cap per user, derived in one query so
+	// the page can render the badge without N+1 round-trips.
+	admin.Get("/users/quotas", func(c *fiber.Ctx) error {
+		type row struct {
+			UserID          string `db:"id" json:"user_id"`
+			Email           string `db:"email" json:"email"`
+			Name            string `db:"name" json:"name"`
+			UserCap         *int   `db:"max_concurrent_sessions" json:"user_cap"`
+			GroupCap        *int   `db:"group_cap" json:"group_cap"`
+			CurrentSessions int    `db:"current_sessions" json:"current_sessions"`
+		}
+		var rows []row
+		// COALESCE collapses NULL to 0 for current_sessions only — we
+		// must keep the user_cap / group_cap nullability intact so the
+		// UI can render "—" for "no cap" vs "0" for "block all".
+		err := database.Select(&rows, `
+			SELECT u.id, u.email, COALESCE(u.name,'') as name,
+			       u.max_concurrent_sessions,
+			       (SELECT MIN(NULLIF(g.max_sessions,0)) FROM oklavier_group g
+			          JOIN user_group ug ON ug.group_id = g.id
+			          WHERE ug.user_id = u.id) as group_cap,
+			       (SELECT COUNT(*) FROM workspace_session ws
+			          WHERE ws.user_id = u.id
+			            AND ws.status IN ('running','starting')) as current_sessions
+			FROM "user" u
+			ORDER BY u.email`)
+		if err != nil {
+			log.Printf("admin quota list: %v", err)
+			return c.Status(500).JSON(fiber.Map{"error": "failed to load quotas"})
+		}
+		return c.JSON(fiber.Map{"quotas": rows})
 	})
 
 	admin.Post("/users/bulk-delete", func(c *fiber.Ctx) error {

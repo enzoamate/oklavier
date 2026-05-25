@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Trash2, Loader2, Shield, ShieldOff, Ban, KeyRound, Globe, ArrowUpDown, RotateCcw, X } from "lucide-react";
+import { Plus, Trash2, Loader2, Shield, ShieldOff, Ban, KeyRound, Globe, ArrowUpDown, RotateCcw, X, Gauge } from "lucide-react";
 import { DarkCheckbox } from "@/components/dark-checkbox";
 import { DarkSelect } from "@/components/dark-select";
 import { ColumnDef } from "@tanstack/react-table";
@@ -24,6 +24,9 @@ interface User {
   oidc_provider_name: string;
   oidc_roles: string[];
   groups: string[];
+  // Per-user session cap (issue #77). null = use group quota; 0 =
+  // block all new sessions; positive integer = explicit cap.
+  max_concurrent_sessions: number | null;
 }
 
 export default function AdminUsersPage() {
@@ -42,6 +45,13 @@ export default function AdminUsersPage() {
   const [deleting, setDeleting] = useState(false);
   const [resetTarget, setResetTarget] = useState<string | null>(null);
   const [resetPassword, setResetPassword] = useState("");
+  // Quota-edit modal. quotaInput="" means "inherit group quota" (the
+  // backend interprets null as that case); a numeric string parses to
+  // the explicit cap. We keep it as a string until submit so the user
+  // can clear the field without losing the modal.
+  const [quotaTarget, setQuotaTarget] = useState<User | null>(null);
+  const [quotaInput, setQuotaInput] = useState("");
+  const [quotaSaving, setQuotaSaving] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
   const [bulkBanConfirm, setBulkBanConfirm] = useState(false);
@@ -116,6 +126,31 @@ export default function AdminUsersPage() {
       toast.error(t("common.error"));
     }
     mutate();
+  }
+
+  function openQuotaModal(u: User) {
+    setQuotaTarget(u);
+    setQuotaInput(u.max_concurrent_sessions === null ? "" : String(u.max_concurrent_sessions));
+  }
+
+  async function saveQuota() {
+    if (!quotaTarget) return;
+    setQuotaSaving(true);
+    // Empty string = inherit group quota (send null). Numeric = cap.
+    const trimmed = quotaInput.trim();
+    const value = trimmed === "" ? null : Math.max(0, parseInt(trimmed, 10) || 0);
+    const res = await apiAction("/api/admin/users", "PATCH", {
+      id: quotaTarget.id,
+      max_concurrent_sessions: value,
+    });
+    if (res.ok) {
+      toast.success(t("admin.users.quota_updated"));
+      setQuotaTarget(null);
+      mutate();
+    } else {
+      toast.error(res.data?.error || t("common.error"));
+    }
+    setQuotaSaving(false);
   }
 
   async function handleToggleBan(id: string, banned: boolean) {
@@ -256,6 +291,20 @@ export default function AdminUsersPage() {
       ),
     },
     {
+      id: "quota",
+      header: t("admin.users.quota"),
+      cell: ({ row }) => {
+        const cap = row.original.max_concurrent_sessions;
+        if (cap === null || cap === undefined) {
+          return <span className="text-white/30 text-xs" title={t("admin.users.quota_inherit_tooltip")}>—</span>;
+        }
+        if (cap === 0) {
+          return <span className="text-red-400 text-xs font-mono">0</span>;
+        }
+        return <span className="text-white/70 text-xs font-mono">{cap}</span>;
+      },
+    },
+    {
       accessorKey: "createdAt",
       header: ({ column }) => (
         <button className="flex items-center gap-1" onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}>
@@ -276,6 +325,9 @@ export default function AdminUsersPage() {
           </button>
           <button onClick={() => { setResetTarget(row.original.id); setResetPassword(""); }} className="p-2 rounded-lg text-blue-400/40 hover:text-blue-400 hover:bg-blue-500/10 transition-colors" title={t("admin.users.reset_password")}>
             <RotateCcw className="size-4" />
+          </button>
+          <button onClick={() => openQuotaModal(row.original)} className="p-2 rounded-lg text-purple-400/40 hover:text-purple-400 hover:bg-purple-500/10 transition-colors" title={t("admin.users.set_quota")}>
+            <Gauge className="size-4" />
           </button>
           <button onClick={() => handleToggleBan(row.original.id, row.original.banned)} className="p-2 rounded-lg text-yellow-400/40 hover:text-yellow-400 hover:bg-yellow-500/10 transition-colors" title={row.original.banned ? t("admin.users.unban") : t("admin.users.ban")}>
             <Ban className="size-4" />
@@ -385,6 +437,40 @@ export default function AdminUsersPage() {
         onConfirm={handleBulkBan}
         onCancel={() => setBulkBanConfirm(false)}
       />
+
+      {/* Per-user session quota modal (issue #77) */}
+      {quotaTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setQuotaTarget(null)} />
+          <div className="relative z-50 w-full max-w-sm bg-[#1a1f36] border border-white/10 rounded-2xl p-6 shadow-2xl">
+            <div className="flex items-center gap-3 mb-4">
+              <Gauge className="size-5 text-purple-400" />
+              <h2 className="text-white text-lg font-semibold">{t("admin.users.set_quota")}</h2>
+            </div>
+            <p className="text-white/40 text-xs mb-3">
+              <span className="text-white/70">{quotaTarget.email}</span>
+            </p>
+            <div>
+              <label className="text-white/60 text-sm mb-1 block">{t("admin.users.max_concurrent_sessions")}</label>
+              <Input
+                type="number"
+                min={0}
+                value={quotaInput}
+                onChange={(e) => setQuotaInput(e.target.value)}
+                placeholder={t("admin.users.quota_placeholder")}
+                className="bg-[#2e3862]/80 border-white/10 text-white"
+              />
+              <p className="text-white/30 text-xs mt-2">{t("admin.users.quota_help")}</p>
+            </div>
+            <div className="flex gap-3 mt-5">
+              <Button onClick={() => setQuotaTarget(null)} variant="outline" className="flex-1">{t("common.cancel")}</Button>
+              <Button onClick={saveQuota} disabled={quotaSaving} className="flex-1 bg-purple-500 hover:bg-purple-600 text-white">
+                {quotaSaving ? <Loader2 className="size-4 animate-spin" /> : t("common.save")}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Reset Password Modal */}
       {resetTarget && (

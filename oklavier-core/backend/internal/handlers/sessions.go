@@ -595,6 +595,13 @@ func (h *SessionHandler) checkQuotas(userID string, requestedCPU float64, reques
 		return nil
 	}
 
+	// Per-user override (issue #77). A non-NULL value on `user` takes
+	// absolute precedence over group quotas — used to clamp a noisy
+	// account or to bump a paying tier without touching the group's
+	// global limit. NULL means "use group quotas".
+	var userCap *int
+	_ = tx.Get(&userCap, `SELECT max_concurrent_sessions FROM "user" WHERE id = $1`, userID)
+
 	var quotas []GroupQuota
 	tx.Select(&quotas, `
 		SELECT COALESCE(g.max_sessions, 0) as max_sessions,
@@ -605,8 +612,8 @@ func (h *SessionHandler) checkQuotas(userID string, requestedCPU float64, reques
 		WHERE ug.user_id = $1 AND (g.max_sessions > 0 OR g.max_cpu > 0 OR g.max_memory > 0)
 	`, userID)
 
-	if len(quotas) == 0 {
-		return nil // No quotas defined
+	if userCap == nil && len(quotas) == 0 {
+		return nil // No quotas defined anywhere
 	}
 
 	// Get current usage — inside the locked transaction so concurrent
@@ -623,8 +630,22 @@ func (h *SessionHandler) checkQuotas(userID string, requestedCPU float64, reques
 		WHERE ws.user_id = $1 AND ws.status IN ('running', 'starting')
 	`, userID).Scan(&currentCPU, &currentMemory)
 
+	// User-level cap short-circuits group quotas entirely. 0 means
+	// "no new sessions" (useful for probation / billing block);
+	// negative is treated as unconfigured.
+	if userCap != nil && *userCap >= 0 {
+		if currentSessions+1 > *userCap {
+			return fmt.Errorf("Session limit reached (%d/%d)", currentSessions, *userCap)
+		}
+		// CPU/memory limits still come from groups when set — the
+		// user-level override is concurrent-session-count only.
+	}
+
 	for _, q := range quotas {
-		if q.MaxSessions > 0 && currentSessions+1 > q.MaxSessions {
+		// Skip session-count check when the user has an explicit cap;
+		// otherwise both rules race and the more restrictive wins,
+		// which contradicts "user override".
+		if userCap == nil && q.MaxSessions > 0 && currentSessions+1 > q.MaxSessions {
 			return fmt.Errorf("Session limit reached (%d/%d)", currentSessions, q.MaxSessions)
 		}
 		if q.MaxCPU > 0 && currentCPU+requestedCPU > q.MaxCPU {
