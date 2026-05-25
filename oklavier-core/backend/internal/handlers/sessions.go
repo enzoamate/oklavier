@@ -960,23 +960,49 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 		return c.Status(409).JSON(fiber.Map{"error_message": "Session not running"})
 	}
 
+	// Per-session gateway resolution (issue #57). Prefer the per-agent
+	// hostname + signing key the agent registered via /api/agent/enroll;
+	// fall back to the legacy single-gateway env vars when the agent has
+	// not enrolled (multi-region not configured, or this is an older
+	// agent that doesn't speak the new flow).
 	gatewayHost := strings.TrimSpace(os.Getenv("OKLAVIER_RDPGW_HOST"))
-	// "Direct mode" fallback: when no gateway secret is configured we
-	// emit a .rdp without gateway lines, assuming the client has direct
-	// network reachability to the VM (same VPN / LAN as the cluster).
-	// Useful for MVP testing before rdpgw is deployed; in production
-	// always configure OKLAVIER_RDPGW_SECRET + OKLAVIER_RDPGW_HOST.
 	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
 	gatewayToken := ""
 	gatewayMode := false
-	if t, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, c.IP(), 0); err == nil {
-		gatewayToken = t
-		gatewayMode = true
-	} else {
-		log.Printf("GetSessionRDPFile: gateway disabled (%v) — emitting direct .rdp", err)
+	var gwInfo db.AgentGatewayInfo
+	if session.AgentID != "" {
+		if info, err := h.DB.GetAgentGatewayInfo(session.AgentID); err == nil {
+			gwInfo = info
+		} else {
+			log.Printf("GetSessionRDPFile: GetAgentGatewayInfo(%s) failed: %v — using legacy env", session.AgentID, err)
+		}
 	}
-	if gatewayMode && gatewayHost == "" {
-		gatewayHost = "gateway.example.com"
+	switch {
+	case gwInfo.Hostname != "" && len(gwInfo.SigningKey) > 0:
+		// Region-scoped path: sign with the agent's key, route to the
+		// agent's public gateway hostname. A PAA stolen here is useless
+		// against another region's rdpgw — different key.
+		t, err := auth.GenerateRDPGatewayTokenWithSecret(authUserID, vmHostPort, c.IP(), 0, gwInfo.SigningKey)
+		if err != nil {
+			log.Printf("GetSessionRDPFile: per-agent mint failed for %s (%v) — falling back to direct .rdp", session.AgentID, err)
+		} else {
+			gatewayToken = t
+			gatewayMode = true
+			gatewayHost = gwInfo.Hostname
+		}
+	default:
+		// Legacy single-gateway path: env-supplied host + process-wide
+		// secret. When neither is configured we emit a direct-connect
+		// .rdp (useful for MVP/dev with VPN reachability to the VM).
+		if t, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, c.IP(), 0); err == nil {
+			gatewayToken = t
+			gatewayMode = true
+		} else {
+			log.Printf("GetSessionRDPFile: gateway disabled (%v) — emitting direct .rdp", err)
+		}
+		if gatewayMode && gatewayHost == "" {
+			gatewayHost = "gateway.example.com"
+		}
 	}
 
 	// TODO: per-workspace template config is the right long-term home for
