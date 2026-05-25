@@ -398,6 +398,25 @@
       "agents_in_region": "Agents dans cette région",
       "not_enrolled": "Pas enrôlé"
     },
+    "service_accounts": {
+      "title": "Service accounts",
+      "subtitle": "Clés API pour automatisations externes (CRM, scripts, CI). Chaque clé est scopée et révocable.",
+      "create": "Créer un service account",
+      "name": "Nom",
+      "scopes": "Scopes",
+      "last_used": "Dernière utilisation",
+      "never_used": "Jamais utilisé",
+      "status": "Statut",
+      "revoked_status": "Révoqué",
+      "revoke": "Révoquer",
+      "revoked": "Service account révoqué",
+      "confirm_revoke": "Révoquer ce service account ?",
+      "confirm_revoke_msg": "La clé de \"{{name}}\" cessera immédiatement de fonctionner pour toutes les intégrations qui l'utilisent. Action irréversible.",
+      "key_created": "Clé créée",
+      "copy_now": "Copie-la maintenant — elle ne sera plus affichée.",
+      "key_warning": "Cette clé ne sera plus jamais affichée. Si tu la perds, il faudra en générer une nouvelle.",
+      "empty": "Aucun service account créé"
+    },
     "clusters": {
       "title": "Clusters Kubernetes",
       "subtitle": "{{count}} cluster(s) configuré(s)",

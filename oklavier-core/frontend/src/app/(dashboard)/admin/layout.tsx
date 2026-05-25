@@ -34,6 +34,7 @@ function useNavSections(t: (key: string) => string) {
         { href: "/admin/users", label: t("admin.users.title"), icon: Users },
         { href: "/admin/groups", label: t("admin.groups.title"), icon: UsersRound },
         { href: "/admin/auth-methods", label: t("admin.auth_methods.title"), icon: KeyRound },
+        { href: "/admin/service-accounts", label: t("admin.service_accounts.title"), icon: KeyRound },
         { href: "/admin/guest-links", label: t("admin.guest_links.title"), icon: LinkIcon },
       ],
     },

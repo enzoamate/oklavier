@@ -301,6 +301,26 @@ func main() {
 		`DO $$ BEGIN
 			ALTER TABLE "user" ADD COLUMN IF NOT EXISTS max_concurrent_sessions INTEGER;
 		EXCEPTION WHEN others THEN NULL; END $$`,
+		// Service accounts for automation (issue #75). One row per
+		// long-lived API key issued by an admin to an external
+		// integration. The key itself is shown ONCE at creation and
+		// stored only as a SHA-256 hash; revoked_at is a soft delete
+		// so audit trails (last_used_at, created_by) survive a key
+		// rotation. workspace_ids is a JSON array of workspace UUIDs
+		// the key can operate on — empty array means "any workspace
+		// the caller has access to via the standard ACL".
+		`CREATE TABLE IF NOT EXISTS service_account (
+			id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+			name TEXT NOT NULL,
+			key_hash TEXT NOT NULL UNIQUE,
+			scopes TEXT NOT NULL DEFAULT '[]',
+			workspace_ids TEXT NOT NULL DEFAULT '[]',
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+			last_used_at TIMESTAMP WITH TIME ZONE,
+			revoked_at TIMESTAMP WITH TIME ZONE
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_service_account_key_hash ON service_account(key_hash) WHERE revoked_at IS NULL`,
 		// Create default group if none exists
 		`INSERT INTO oklavier_group (name, description, is_default) SELECT 'Default', 'Default group for all users', true WHERE NOT EXISTS (SELECT 1 FROM oklavier_group WHERE is_default = true)`,
 		// Branding table
@@ -954,10 +974,15 @@ func main() {
 	authenticated.Get("/auth/me", authHandlers.Me)
 	authenticated.Post("/auth/change-password", authHandlers.ChangePassword)
 	authenticated.Post("/auth/update-profile", authHandlers.UpdateProfile)
-	authenticated.Post("/get_user_images", sessionHandler.GetWorkspaces)
-	authenticated.Post("/get_user_sessions", sessionHandler.GetUserSessions)
-	authenticated.Post("/request_session", sessionHandler.RequestSession)
-	authenticated.Post("/destroy_session", sessionHandler.DestroySession)
+	// Scope enforcement (issue #75). For human user JWT requests these
+	// are no-ops; for service-account bearers they gate the call on
+	// the scopes the admin granted at creation. Per-workspace ACL
+	// enforcement (workspace_ids array) is still TODO and lives inside
+	// the handlers themselves.
+	authenticated.Post("/get_user_images", middleware.RequireScope("workspaces:read"), sessionHandler.GetWorkspaces)
+	authenticated.Post("/get_user_sessions", middleware.RequireScope("sessions:read"), sessionHandler.GetUserSessions)
+	authenticated.Post("/request_session", middleware.RequireScope("sessions:create"), sessionHandler.RequestSession)
+	authenticated.Post("/destroy_session", middleware.RequireScope("sessions:destroy"), sessionHandler.DestroySession)
 	authenticated.Post("/session_readiness", sessionHandler.GetSessionReadiness)
 	authenticated.Post("/session/connect", sessionHandler.ConnectSession)
 	// Server-side proxy for the dashboard screenshot thumbnails. The bearer
@@ -968,7 +993,7 @@ func main() {
 	// .rdp file generation for the native Oklavier Desktop client. The
 	// returned file embeds an rdpgw access token + smart card / USB
 	// redirection flags. The browser viewer (guacd) does NOT use this.
-	authenticated.Get("/sessions/:sessionId/rdp", sessionHandler.GetSessionRDPFile)
+	authenticated.Get("/sessions/:sessionId/rdp", middleware.RequireScope("sessions:read"), sessionHandler.GetSessionRDPFile)
 
 	// TSE multi-user (issue #46) — Phase 0: read-only capacity snapshot
 	// for tse_pool workspaces. Returns zeros until Phase 1 ships the
@@ -1162,6 +1187,77 @@ func main() {
 		database.LogAudit(c.Locals("user_id").(string), c.Locals("user_email").(string), "delete", "user", req.ID, "", c.IP())
 		return c.JSON(fiber.Map{"ok": true})
 	})
+	// Service accounts (issue #75). Long-lived API keys for automation.
+	// All four endpoints are admin-only. Plaintext key is returned ONCE
+	// on create; subsequent list calls expose only the hash tail.
+	admin.Post("/service-accounts", func(c *fiber.Ctx) error {
+		var req struct {
+			Name         string   `json:"name"`
+			Scopes       []string `json:"scopes"`
+			WorkspaceIDs []string `json:"workspace_ids"`
+		}
+		if err := c.BodyParser(&req); err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": "invalid body"})
+		}
+		adminID, _ := c.Locals("user_id").(string)
+		sa, err := database.CreateServiceAccount(req.Name, adminID, req.Scopes, req.WorkspaceIDs)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		}
+		database.LogAudit(adminID, c.Locals("user_email").(string), "create", "service_account", sa.ID, req.Name, c.IP())
+		return c.JSON(fiber.Map{
+			"id":            sa.ID,
+			"name":          sa.Name,
+			"key":           sa.Key, // SHOWN ONCE
+			"scopes":        req.Scopes,
+			"workspace_ids": req.WorkspaceIDs,
+			"created_at":    sa.CreatedAt,
+		})
+	})
+	admin.Get("/service-accounts", func(c *fiber.Ctx) error {
+		includeRevoked := c.Query("include_revoked") == "true"
+		rows, err := database.ListServiceAccounts(includeRevoked)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": "failed to list"})
+		}
+		// Strip key_hash so accidental log capture / curl dump can't
+		// retrieve the persisted hash. Replace with a short tail that
+		// lets the admin visually disambiguate keys.
+		out := make([]fiber.Map, 0, len(rows))
+		for _, r := range rows {
+			tail := ""
+			if len(r.KeyHash) >= 8 {
+				tail = r.KeyHash[len(r.KeyHash)-8:]
+			}
+			out = append(out, fiber.Map{
+				"id":            r.ID,
+				"name":          r.Name,
+				"key_tail":      tail,
+				"scopes":        r.Scopes(),
+				"workspace_ids": r.WorkspaceIDs(),
+				"created_by":    r.CreatedBy,
+				"created_at":    r.CreatedAt,
+				"last_used_at":  r.LastUsedAt,
+				"revoked_at":    r.RevokedAt,
+			})
+		}
+		return c.JSON(fiber.Map{"service_accounts": out})
+	})
+	admin.Post("/service-accounts/revoke", func(c *fiber.Ctx) error {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := c.BodyParser(&req); err != nil || req.ID == "" {
+			return c.Status(400).JSON(fiber.Map{"error": "id required"})
+		}
+		if err := database.RevokeServiceAccount(req.ID); err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		}
+		adminID, _ := c.Locals("user_id").(string)
+		database.LogAudit(adminID, c.Locals("user_email").(string), "revoke", "service_account", req.ID, "", c.IP())
+		return c.JSON(fiber.Map{"ok": true})
+	})
+
 	admin.Post("/users/update", func(c *fiber.Ctx) error {
 		var req struct {
 			ID                    string `json:"id"`
