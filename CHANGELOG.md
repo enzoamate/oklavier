@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.0](https://github.com/enzoamate/oklavier/compare/v1.1.0...v1.2.0) (2026-05-25)
+
+
+### Features
+
+* desktop client + multi-region RD gateway + TSE multi-user pool ([#43](https://github.com/enzoamate/oklavier/issues/43)) ([37642ed](https://github.com/enzoamate/oklavier/commit/37642ed0d53581f0b6d766b084a57913a278f021))
+
+
+### Bug Fixes
+
+* **ui:** harden session card drag against browser gesture hijack ([75f5e49](https://github.com/enzoamate/oklavier/commit/75f5e495d3d797b26ba8f05e2f152e50acaf33f2))
+
 ## [1.1.0](https://github.com/enzoamate/oklavier/compare/v1.0.3...v1.1.0) (2026-05-06)
 
 
