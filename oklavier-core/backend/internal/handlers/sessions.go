@@ -241,15 +241,71 @@ func (h *SessionHandler) RequestSession(c *fiber.Ctx) error {
 		return c.Status(403).JSON(fiber.Map{"error_message": "You don't have access to this workspace"})
 	}
 
-	// TSE pool: Phase 0 — schema and parsing are in, but the agent
-	// driver that drains heartbeats and provisions Windows accounts
-	// doesn't ship until Phase 1. Refuse session create so an admin
-	// who creates a tse_pool workspace ahead of time sees an explicit
-	// "feature not enabled" message rather than a confusing 500.
+	// TSE pool (issue #47, Phase 1.1). Allocate the least-loaded TSE
+	// host, lazily provision a Windows account for this user, and
+	// record the binding on the session row. The agent's WinRM-based
+	// account provisioning is stubbed in Phase 1.1 — the account row
+	// is the source of truth and the host is expected to honour it via
+	// pre-staged local users (Phase 1.WinRM converts this stub into a
+	// live `New-LocalUser` call).
 	if workspace.WorkspaceType == "tse_pool" {
-		return c.Status(503).JSON(fiber.Map{
-			"error_message": "TSE pool sessions are not available yet (Phase 1 work in progress — see docs/design/tse-multi-user.md)",
-			"phase":         "tse_phase_0",
+		var oklavierUsername string
+		_ = h.DB.QueryRow(`SELECT COALESCE(email, name, id) FROM "user" WHERE id = $1`, authUserID).Scan(&oklavierUsername)
+
+		host, ok, err := h.DB.AllocateTSEHost(workspace.ID)
+		if err != nil {
+			log.Printf("CreateSession: TSE allocator failed: %v", err)
+			return c.Status(500).JSON(fiber.Map{"error_message": "TSE allocator error"})
+		}
+		if !ok {
+			return c.Status(503).JSON(fiber.Map{
+				"error_message": "All TSE hosts are at capacity — try again in a moment",
+				"phase":         "tse_phase_1",
+			})
+		}
+		account, err := h.DB.EnsureWindowsAccount(authUserID, workspace.ID, oklavierUsername)
+		if err != nil {
+			log.Printf("CreateSession: EnsureWindowsAccount(%s, %s) failed: %v", authUserID, workspace.ID, err)
+			return c.Status(500).JSON(fiber.Map{"error_message": "Failed to provision Windows account"})
+		}
+
+		sessionID := uuid.New().String()
+		expiration := time.Now().Add(8 * time.Hour) // TSE sessions are workday-long.
+		dbSession := &models.WorkspaceSession{
+			ID:          sessionID,
+			UserID:      authUserID,
+			WorkspaceID: workspace.ID,
+			ContainerIP: host.VMAddress, // the .rdp `full address` is this.
+			Status:      "running",
+			AgentID:     host.AgentID,
+			SessionType: "tse_pool",
+			ExpiresAt:   &expiration,
+		}
+		if err := h.DB.CreateWorkspaceSession(dbSession); err != nil {
+			log.Printf("CreateSession: TSE record failed: %v", err)
+			return c.Status(500).JSON(fiber.Map{"error_message": "Failed to save TSE session"})
+		}
+		// Decrement-only allocator bookkeeping: bump current_sessions
+		// optimistically. The next heartbeat from the agent will
+		// reconcile the count from `qwinsta`, so a tiny over/under
+		// count between create and the next 5s tick is self-correcting.
+		_, _ = h.DB.Exec(`UPDATE tse_pool_host SET current_sessions = current_sessions + 1 WHERE id = $1`, host.ID)
+
+		h.DB.LogAudit(authUserID, "", "create", "session", sessionID,
+			fmt.Sprintf("tse_pool host=%s username=%s", host.VMAddress, account.ADUsername), c.IP())
+
+		return c.JSON(fiber.Map{
+			"session_id":     sessionID,
+			"workspace_id":   workspace.ID,
+			"workspace_name": workspace.FriendlyName,
+			"workspace_type": "tse_pool",
+			"host_address":   host.VMAddress,
+			"ad_username":    account.ADUsername,
+			// Password returned ONCE here so the desktop client can
+			// inject it via DPAPI at .rdp open time. Web flow never sees
+			// it — the browser-side viewer doesn't run TSE workspaces.
+			"ad_password": account.Password,
+			"expires_at":  expiration,
 		})
 	}
 
@@ -972,9 +1028,32 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 		return c.Status(409).JSON(fiber.Map{"error_message": "Session not running"})
 	}
 
+	// `full address` lookup depends on session type. For container/
+	// server workspaces the agent stores the pod IP in container_ip;
+	// for TSE pool sessions it's the Windows host's WinRM-reachable
+	// address — but the RDP port is still 3389 in both cases (3389 is
+	// the standard RD listener; WinRM lives on 5985/5986 separately).
+	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
+
+	// TSE pool sessions: look up the Windows account so the .rdp can
+	// embed `username:s:<ad-user>`. Password stays out of the file —
+	// the desktop client injects it via DPAPI at open time (server
+	// returned it from session-create JSON).
+	tseUsername := ""
+	if session.SessionType == "tse_pool" {
+		// EnsureWindowsAccount is idempotent — returns the existing row
+		// for this (user, workspace) when present.
+		var oklavierUsername string
+		_ = h.DB.QueryRow(`SELECT COALESCE(email, name, id) FROM "user" WHERE id = $1`, authUserID).Scan(&oklavierUsername)
+		if acc, err := h.DB.EnsureWindowsAccount(authUserID, session.WorkspaceID, oklavierUsername); err == nil {
+			tseUsername = acc.ADUsername
+		} else {
+			log.Printf("GetSessionRDPFile: EnsureWindowsAccount for TSE session %s failed: %v", sessionID, err)
+		}
+	}
+
 	// Per-session gateway resolution (issue #57). See resolveGateway
 	// below for the decision logic. Extracted so it's unit-testable.
-	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
 	var gwInfo db.AgentGatewayInfo
 	if session.AgentID != "" {
 		if info, err := h.DB.GetAgentGatewayInfo(session.AgentID); err == nil {
@@ -1002,6 +1081,14 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 	vmUser := strings.TrimSpace(os.Getenv("OKLAVIER_DEFAULT_VM_USER"))
 	if vmUser == "" {
 		vmUser = "user"
+	}
+	// TSE sessions override the env default with the per-user AD/local
+	// account minted by EnsureWindowsAccount. The password is NOT
+	// embedded in the .rdp (DPAPI binding to the user's Windows session
+	// key isn't computable server-side) — the desktop client receives
+	// it from /api/sessions create JSON and injects it locally.
+	if tseUsername != "" {
+		vmUser = tseUsername
 	}
 
 	// Microsoft .rdp file format. Order matters loosely; mstsc parses
