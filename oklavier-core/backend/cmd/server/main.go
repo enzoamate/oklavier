@@ -1240,6 +1240,9 @@ func main() {
 	// Agent management
 	agentHandler := &handlers.AgentHandler{DB: database}
 	agentAPI.Post("/heartbeat", agentHandler.Heartbeat)
+	// TSE multi-user pool heartbeat (issue #47, Phase 1). One call per
+	// TSE host the agent monitors, every ~5s.
+	agentAPI.Post("/tse/heartbeat", agentHandler.TSEHeartbeat)
 	// Multi-region gateway enrollment (issue #55).
 	// Agent calls this once at install + each time its gateway-signing-key
 	// rotates. Idempotent. SetAgentGatewayConfig encrypts the key with
@@ -1342,6 +1345,13 @@ func main() {
 	admin.Post("/agents/delete", agentHandler.DeleteAgent)
 	admin.Post("/agents/deploy-manifest", agentHandler.GetDeployManifest)
 	admin.Post("/agents/deploy", agentHandler.DeployAgent)
+
+	// TSE multi-user pool admin (issue #47, Phase 1). Register/list/drain
+	// Windows TSE hosts. Capacity reads stay on the user-facing path —
+	// see `authenticated.Get("/workspaces/:id/tse/capacity", ...)`.
+	admin.Post("/tse/hosts/register", adminHandler.RegisterTSEHost)
+	admin.Get("/tse/hosts", adminHandler.ListTSEHosts)
+	admin.Post("/tse/hosts/state", adminHandler.SetTSEHostState)
 
 	// Registry
 	admin.Get("/registry", func(c *fiber.Ctx) error {
