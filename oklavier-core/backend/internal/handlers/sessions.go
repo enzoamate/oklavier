@@ -960,15 +960,9 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 		return c.Status(409).JSON(fiber.Map{"error_message": "Session not running"})
 	}
 
-	// Per-session gateway resolution (issue #57). Prefer the per-agent
-	// hostname + signing key the agent registered via /api/agent/enroll;
-	// fall back to the legacy single-gateway env vars when the agent has
-	// not enrolled (multi-region not configured, or this is an older
-	// agent that doesn't speak the new flow).
-	gatewayHost := strings.TrimSpace(os.Getenv("OKLAVIER_RDPGW_HOST"))
+	// Per-session gateway resolution (issue #57). See resolveGateway
+	// below for the decision logic. Extracted so it's unit-testable.
 	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
-	gatewayToken := ""
-	gatewayMode := false
 	var gwInfo db.AgentGatewayInfo
 	if session.AgentID != "" {
 		if info, err := h.DB.GetAgentGatewayInfo(session.AgentID); err == nil {
@@ -977,33 +971,11 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 			log.Printf("GetSessionRDPFile: GetAgentGatewayInfo(%s) failed: %v — using legacy env", session.AgentID, err)
 		}
 	}
-	switch {
-	case gwInfo.Hostname != "" && len(gwInfo.SigningKey) > 0:
-		// Region-scoped path: sign with the agent's key, route to the
-		// agent's public gateway hostname. A PAA stolen here is useless
-		// against another region's rdpgw — different key.
-		t, err := auth.GenerateRDPGatewayTokenWithSecret(authUserID, vmHostPort, c.IP(), 0, gwInfo.SigningKey)
-		if err != nil {
-			log.Printf("GetSessionRDPFile: per-agent mint failed for %s (%v) — falling back to direct .rdp", session.AgentID, err)
-		} else {
-			gatewayToken = t
-			gatewayMode = true
-			gatewayHost = gwInfo.Hostname
-		}
-	default:
-		// Legacy single-gateway path: env-supplied host + process-wide
-		// secret. When neither is configured we emit a direct-connect
-		// .rdp (useful for MVP/dev with VPN reachability to the VM).
-		if t, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, c.IP(), 0); err == nil {
-			gatewayToken = t
-			gatewayMode = true
-		} else {
-			log.Printf("GetSessionRDPFile: gateway disabled (%v) — emitting direct .rdp", err)
-		}
-		if gatewayMode && gatewayHost == "" {
-			gatewayHost = "gateway.example.com"
-		}
-	}
+	gatewayHost, gatewayToken, gatewayMode := resolveGateway(
+		gwInfo,
+		strings.TrimSpace(os.Getenv("OKLAVIER_RDPGW_HOST")),
+		authUserID, vmHostPort, c.IP(),
+	)
 
 	// TODO: per-workspace template config is the right long-term home for
 	// these. For now we honour env-level defaults so an operator can
@@ -1103,4 +1075,43 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 	c.Set("Content-Disposition",
 		fmt.Sprintf(`attachment; filename="oklavier-%s.rdp"`, sessionID))
 	return c.SendString(b.String())
+}
+
+// resolveGateway picks the (host, paa-token) pair to embed in the .rdp.
+//
+// Priority:
+//  1. Per-agent: when `info` carries a hostname AND a non-empty signing
+//     key, mint a PAA with that key and use the agent's hostname. This
+//     is the multi-region path — a stolen PAA from region A is rejected
+//     by region B's rdpgw (different key).
+//  2. Single-gateway legacy: process-wide rdpgwSecret + env hostname.
+//     When the env is unset GenerateRDPGatewayToken returns an error
+//     and we drop to direct-connect mode (no gateway lines in the .rdp).
+//
+// Returning the third value as `false` means the caller writes
+// `gatewayusagemethod:i:0` — direct connect, no gateway.
+//
+// Pure function — no DB, no env reads beyond what callers pre-resolve —
+// so the rules are exercised by jwt_resolve_gateway_test.go.
+func resolveGateway(
+	info db.AgentGatewayInfo,
+	envHost, userID, vmHostPort, clientIP string,
+) (host, token string, ok bool) {
+	if info.Hostname != "" && len(info.SigningKey) > 0 {
+		t, err := auth.GenerateRDPGatewayTokenWithSecret(userID, vmHostPort, clientIP, 0, info.SigningKey)
+		if err == nil {
+			return info.Hostname, t, true
+		}
+		log.Printf("resolveGateway: per-agent mint failed (%v) — falling back to env path", err)
+	}
+	t, err := auth.GenerateRDPGatewayToken(userID, vmHostPort, clientIP, 0)
+	if err != nil {
+		// No single-gateway secret configured either — caller emits a
+		// direct-connect .rdp.
+		return "", "", false
+	}
+	if envHost == "" {
+		envHost = "gateway.example.com"
+	}
+	return envHost, t, true
 }
