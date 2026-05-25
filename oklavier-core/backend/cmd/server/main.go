@@ -29,6 +29,7 @@ import (
 	"oklavier-api/internal/metrics"
 	"oklavier-api/internal/middleware"
 	mtlsLib "oklavier-api/internal/mtls"
+	"oklavier-api/internal/webhooks"
 )
 
 func getEnv(key, fallback string) string {
@@ -321,6 +322,35 @@ func main() {
 			revoked_at TIMESTAMP WITH TIME ZONE
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_service_account_key_hash ON service_account(key_hash) WHERE revoked_at IS NULL`,
+		// Outbound webhooks (issue #76). Operators register a URL +
+		// HMAC-SHA256 signing secret + the event types they care about.
+		// Every relevant lifecycle event INSERTs a webhook_delivery row;
+		// a background dispatcher posts them with exponential backoff,
+		// keeping retries out of the request path that triggered them.
+		`CREATE TABLE IF NOT EXISTS webhook_subscription (
+			id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+			name TEXT NOT NULL,
+			url TEXT NOT NULL,
+			secret TEXT NOT NULL,
+			events TEXT NOT NULL DEFAULT '[]',
+			active BOOLEAN NOT NULL DEFAULT true,
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+		)`,
+		`CREATE TABLE IF NOT EXISTS webhook_delivery (
+			id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+			subscription_id TEXT NOT NULL REFERENCES webhook_subscription(id) ON DELETE CASCADE,
+			event_type TEXT NOT NULL,
+			payload TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'pending',
+			attempts INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT DEFAULT '',
+			response_status INTEGER DEFAULT 0,
+			next_attempt_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+			delivered_at TIMESTAMP WITH TIME ZONE
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_pending ON webhook_delivery(next_attempt_at) WHERE status = 'pending'`,
 		// Create default group if none exists
 		`INSERT INTO oklavier_group (name, description, is_default) SELECT 'Default', 'Default group for all users', true WHERE NOT EXISTS (SELECT 1 FROM oklavier_group WHERE is_default = true)`,
 		// Branding table
@@ -525,6 +555,12 @@ func main() {
 
 	sessionHandler := &handlers.SessionHandler{DB: database, Agent: k8sAgent, RateLimiter: rateLimiter, Cache: appCache}
 	adminHandler := &handlers.AdminHandler{DB: database, Cache: appCache}
+
+	// Webhook dispatcher (issue #76). Drains the webhook_delivery
+	// queue on a 2s tick. Multiple API replicas coordinate via
+	// `FOR UPDATE … SKIP LOCKED` inside the worker so a row is never
+	// double-delivered. Safe to start before route registration.
+	webhooks.NewDispatcher(database.DB).Start()
 
 	// Fiber app
 	app := fiber.New(fiber.Config{
@@ -1243,6 +1279,127 @@ func main() {
 		}
 		return c.JSON(fiber.Map{"service_accounts": out})
 	})
+	// Webhooks (issue #76). Admin manages subscriptions; the
+	// dispatcher started above drains the delivery queue.
+	admin.Post("/webhooks", func(c *fiber.Ctx) error {
+		var req struct {
+			Name   string   `json:"name"`
+			URL    string   `json:"url"`
+			Secret string   `json:"secret"`
+			Events []string `json:"events"`
+		}
+		if err := c.BodyParser(&req); err != nil || req.URL == "" {
+			return c.Status(400).JSON(fiber.Map{"error": "name + url + events required"})
+		}
+		// Refuse plaintext http:// in prod-ish setups — the signed
+		// payload still travels in cleartext, defeating the HMAC if
+		// any router along the path tampers. Allow it only when the
+		// frontend itself is on http:// (local dev / on-prem LAN).
+		if !secureCookie && (req.URL[:7] == "http://" || req.URL[:8] == "https://") {
+			// dev mode — allow anything
+		} else if len(req.URL) < 8 || req.URL[:8] != "https://" {
+			return c.Status(400).JSON(fiber.Map{"error": "webhook url must be https:// in production"})
+		}
+		if req.Secret == "" {
+			// Auto-generate a secret if the caller didn't pick one.
+			req.Secret = auth.GenerateRandomToken()
+		}
+		eventsJSON, _ := json.Marshal(req.Events)
+		adminID, _ := c.Locals("user_id").(string)
+		var id string
+		err := database.QueryRow(`
+			INSERT INTO webhook_subscription (name, url, secret, events, created_by)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING id`,
+			req.Name, req.URL, req.Secret, string(eventsJSON), adminID,
+		).Scan(&id)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": "failed to create"})
+		}
+		database.LogAudit(adminID, c.Locals("user_email").(string), "create", "webhook_subscription", id, req.Name, c.IP())
+		return c.JSON(fiber.Map{"id": id, "secret": req.Secret})
+	})
+	admin.Get("/webhooks", func(c *fiber.Ctx) error {
+		type row struct {
+			ID        string    `db:"id" json:"id"`
+			Name      string    `db:"name" json:"name"`
+			URL       string    `db:"url" json:"url"`
+			Events    string    `db:"events" json:"-"`
+			Active    bool      `db:"active" json:"active"`
+			CreatedBy string    `db:"created_by" json:"created_by"`
+			CreatedAt time.Time `db:"created_at" json:"created_at"`
+		}
+		var subs []row
+		if err := database.Select(&subs, `SELECT id, name, url, events, active, created_by, created_at FROM webhook_subscription ORDER BY created_at DESC`); err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": "list failed"})
+		}
+		out := make([]fiber.Map, 0, len(subs))
+		for _, s := range subs {
+			var events []string
+			_ = json.Unmarshal([]byte(s.Events), &events)
+			out = append(out, fiber.Map{
+				"id": s.ID, "name": s.Name, "url": s.URL,
+				"events": events, "active": s.Active,
+				"created_by": s.CreatedBy, "created_at": s.CreatedAt,
+			})
+		}
+		return c.JSON(fiber.Map{"subscriptions": out})
+	})
+	admin.Post("/webhooks/update", func(c *fiber.Ctx) error {
+		var req struct {
+			ID     string   `json:"id"`
+			Name   string   `json:"name"`
+			URL    string   `json:"url"`
+			Events []string `json:"events"`
+			Active *bool    `json:"active"`
+		}
+		if err := c.BodyParser(&req); err != nil || req.ID == "" {
+			return c.Status(400).JSON(fiber.Map{"error": "id required"})
+		}
+		eventsJSON, _ := json.Marshal(req.Events)
+		// Only touch the fields that came over the wire — the active
+		// pointer lets `null` mean "leave alone" while explicit
+		// true/false toggles the subscription on/off.
+		if req.Active != nil {
+			_, _ = database.Exec(`UPDATE webhook_subscription SET name=$1, url=$2, events=$3, active=$4 WHERE id=$5`,
+				req.Name, req.URL, string(eventsJSON), *req.Active, req.ID)
+		} else {
+			_, _ = database.Exec(`UPDATE webhook_subscription SET name=$1, url=$2, events=$3 WHERE id=$4`,
+				req.Name, req.URL, string(eventsJSON), req.ID)
+		}
+		return c.JSON(fiber.Map{"ok": true})
+	})
+	admin.Post("/webhooks/delete", func(c *fiber.Ctx) error {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := c.BodyParser(&req); err != nil || req.ID == "" {
+			return c.Status(400).JSON(fiber.Map{"error": "id required"})
+		}
+		_, _ = database.Exec(`DELETE FROM webhook_subscription WHERE id = $1`, req.ID)
+		adminID, _ := c.Locals("user_id").(string)
+		database.LogAudit(adminID, c.Locals("user_email").(string), "delete", "webhook_subscription", req.ID, "", c.IP())
+		return c.JSON(fiber.Map{"ok": true})
+	})
+	admin.Get("/webhooks/:id/deliveries", func(c *fiber.Ctx) error {
+		subID := c.Params("id")
+		type row struct {
+			ID             string     `db:"id" json:"id"`
+			EventType      string     `db:"event_type" json:"event_type"`
+			Status         string     `db:"status" json:"status"`
+			Attempts       int        `db:"attempts" json:"attempts"`
+			ResponseStatus int        `db:"response_status" json:"response_status"`
+			LastError      string     `db:"last_error" json:"last_error"`
+			CreatedAt      time.Time  `db:"created_at" json:"created_at"`
+			DeliveredAt    *time.Time `db:"delivered_at" json:"delivered_at"`
+		}
+		var rows []row
+		if err := database.Select(&rows, `SELECT id, event_type, status, attempts, response_status, COALESCE(last_error,'') as last_error, created_at, delivered_at FROM webhook_delivery WHERE subscription_id = $1 ORDER BY created_at DESC LIMIT 200`, subID); err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": "list failed"})
+		}
+		return c.JSON(fiber.Map{"deliveries": rows})
+	})
+
 	admin.Post("/service-accounts/revoke", func(c *fiber.Ctx) error {
 		var req struct {
 			ID string `json:"id"`

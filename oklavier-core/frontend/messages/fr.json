@@ -417,6 +417,25 @@
       "key_warning": "Cette clé ne sera plus jamais affichée. Si tu la perds, il faudra en générer une nouvelle.",
       "empty": "Aucun service account créé"
     },
+    "webhooks": {
+      "title": "Webhooks",
+      "subtitle": "Notifications HTTP signées (HMAC-SHA256) émises sur les événements de session — vers Slack, Teams, n8n, ou ton propre récepteur.",
+      "create": "Créer un webhook",
+      "name": "Nom",
+      "url": "URL",
+      "url_help": "POST vers cette URL avec un corps JSON signé. https:// obligatoire en prod.",
+      "events": "Événements",
+      "status": "Statut",
+      "paused": "Pausé",
+      "toggled": "Statut mis à jour",
+      "deleted": "Webhook supprimé",
+      "empty": "Aucun webhook configuré",
+      "secret_created": "Secret généré",
+      "copy_now": "Copie-le maintenant — il ne sera plus affiché.",
+      "secret_warning": "Ce secret signe chaque payload. Si tu le perds, supprime le webhook et recrée-en un nouveau.",
+      "confirm_delete": "Supprimer ce webhook ?",
+      "confirm_delete_msg": "\"{{name}}\" ne recevra plus aucun événement. Action irréversible."
+    },
     "clusters": {
       "title": "Clusters Kubernetes",
       "subtitle": "{{count}} cluster(s) configuré(s)",

@@ -23,6 +23,7 @@ import (
 	"oklavier-api/internal/middleware"
 	"oklavier-api/internal/models"
 	mtlsLib "oklavier-api/internal/mtls"
+	"oklavier-api/internal/webhooks"
 )
 
 // agentHTTPClient is a singleton http.Client used for core→agent calls.
@@ -293,6 +294,18 @@ func (h *SessionHandler) RequestSession(c *fiber.Ctx) error {
 
 		h.DB.LogAudit(authUserID, "", "create", "session", sessionID,
 			fmt.Sprintf("tse_pool host=%s username=%s", host.VMAddress, account.ADUsername), c.IP())
+		// Webhook fan-out. Don't leak the ad_password into the
+		// envelope — receivers don't need it and shouldn't see it
+		// even with a leaked subscription secret.
+		webhooks.Enqueue(h.DB.DB, webhooks.EventSessionCreated, map[string]any{
+			"session_id":     sessionID,
+			"user_id":        authUserID,
+			"workspace_id":   workspace.ID,
+			"workspace_name": workspace.FriendlyName,
+			"session_type":   "tse_pool",
+			"host_address":   host.VMAddress,
+			"ad_username":    account.ADUsername,
+		})
 
 		return c.JSON(fiber.Map{
 			"session_id":     sessionID,
@@ -437,6 +450,14 @@ func (h *SessionHandler) RequestSession(c *fiber.Ctx) error {
 		}
 		h.DB.LogAudit(authUserID, "", "create", "session", sessionID, workspace.FriendlyName, c.IP())
 		metrics.SessionsCreatedTotal.Add(1)
+		webhooks.Enqueue(h.DB.DB, webhooks.EventSessionCreated, map[string]any{
+			"session_id":     sessionID,
+			"user_id":        authUserID,
+			"workspace_id":   workspace.ID,
+			"workspace_name": workspace.FriendlyName,
+			"session_type":   "server",
+			"agent_id":       agentID,
+		})
 		return c.JSON(fiber.Map{
 			"session_id":    sessionID,
 			"status":        "running",
@@ -558,6 +579,16 @@ func (h *SessionHandler) RequestSession(c *fiber.Ctx) error {
 	}
 	h.DB.LogAudit(authUserID, "", "create", "session", sessionID, workspace.FriendlyName, c.IP())
 	metrics.SessionsCreatedTotal.Add(1)
+	// Webhook fan-out (issue #76). Non-blocking — Enqueue only writes
+	// queue rows; the dispatcher pays the HTTP cost on its own goroutine.
+	webhooks.Enqueue(h.DB.DB, webhooks.EventSessionCreated, map[string]any{
+		"session_id":     sessionID,
+		"user_id":        authUserID,
+		"workspace_id":   workspace.ID,
+		"workspace_name": workspace.FriendlyName,
+		"session_type":   "container",
+		"agent_id":       agentID,
+	})
 	return c.JSON(fiber.Map{
 		"session_id":    sessionID,
 		"status":        "running",
@@ -821,6 +852,16 @@ func (h *SessionHandler) DestroySession(c *fiber.Ctx) error {
 
 	h.DB.DeleteSession(req.SessionID)
 	h.DB.LogAudit(userID, "", "destroy", "session", req.SessionID, "", c.IP())
+	// Fan out to operator-configured webhooks (issue #76). Caller
+	// path is not blocked — Enqueue inserts queue rows synchronously
+	// but the actual HTTP POST runs on the dispatcher goroutine.
+	webhooks.Enqueue(h.DB.DB, webhooks.EventSessionDestroyed, map[string]any{
+		"session_id":   req.SessionID,
+		"user_id":      session.UserID,
+		"workspace_id": session.WorkspaceID,
+		"session_type": session.SessionType,
+		"destroyed_by": userID,
+	})
 	return c.JSON(fiber.Map{"status": "ok"})
 }
 
