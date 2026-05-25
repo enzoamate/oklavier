@@ -73,11 +73,11 @@ func (h *AgentHandler) Heartbeat(c *fiber.Ctx) error {
 // details with the core. The agent generates a 32-byte HMAC signing
 // key locally (once, persisted on a PVC mode 0600), then POSTs:
 //
-//   POST /api/agent/enroll
-//   X-Agent-Token: <agent's bootstrap token>
-//   { "gateway_hostname": "gw-paris.oklavier.example.com",
-//     "gateway_loadbalancer_ip": "192.0.2.50",
-//     "gateway_signing_key":   "<base64-encoded raw 32 bytes>" }
+//	POST /api/agent/enroll
+//	X-Agent-Token: <agent's bootstrap token>
+//	{ "gateway_hostname": "gw-paris.oklavier.example.com",
+//	  "gateway_loadbalancer_ip": "192.0.2.50",
+//	  "gateway_signing_key":   "<base64-encoded raw 32 bytes>" }
 //
 // The core encrypts the signing key with the cluster encryption key
 // before storing (`agent.gateway_signing_key_enc`). From then on,
@@ -102,9 +102,9 @@ func (h *AgentHandler) EnrollGateway(c *fiber.Ctx) error {
 	}
 
 	var req struct {
-		GatewayHostname        string `json:"gateway_hostname"`
-		GatewayLoadbalancerIP  string `json:"gateway_loadbalancer_ip"`
-		GatewaySigningKeyB64   string `json:"gateway_signing_key"`
+		GatewayHostname       string `json:"gateway_hostname"`
+		GatewayLoadbalancerIP string `json:"gateway_loadbalancer_ip"`
+		GatewaySigningKeyB64  string `json:"gateway_signing_key"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid body"})
