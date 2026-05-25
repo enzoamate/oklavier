@@ -1,0 +1,163 @@
+{{- if .Values.gateway.enabled }}
+#
+# Per-region RD Gateway (oklavier fork of bolkedebruin/rdpgw).
+#
+# Adapted from oklavier-core/helm/templates/rdpgw.yaml — the difference
+# is the signing-key source: instead of pulling from `oklavier-secrets`
+# (a chart-wide secret in the core), this one reads
+# `oklavier-agent-gateway-key`, the same Secret the agent reads to enrol
+# with the core. That guarantees the key used to MINT PAAs (core) and
+# the key used to VERIFY them (this rdpgw) is byte-identical — which is
+# the whole point of the multi-region model: a leaked PAA from region A
+# cannot tunnel into region B because B's rdpgw has a different key.
+#
+# Network design: ClusterIP only — the public edge is `oklavier-agent-
+# gateway` (the nginx in gateway-nginx.yaml), which terminates TLS and
+# routes /remoteDesktopGateway/, /rpc/, /KdcProxy here.
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oklavier-agent-rdpgw
+  namespace: {{ include "oklavier-agent.namespace" . }}
+data:
+  rdpgw.yaml: |
+    Server:
+      Authentication:
+        - header
+      Tls: disable
+      GatewayAddress: {{ required "gateway.hostname is required when gateway.enabled" .Values.gateway.hostname | quote }}
+      Port: 8443
+      HostSelection: any
+      AllowPrivateDestinations: true
+      AllowedDestinationPorts:
+        - 3389
+      SessionStore: cookie
+      # Trust the in-cluster nginx so X-Forwarded-For and Rdg-Connection-Id
+      # propagate. Pod CIDRs vary by CNI; 10/8 + 172.16/12 + 192.168/16
+      # covers Antrea, Calico, Cilium defaults. Narrow if your fabric uses
+      # a non-RFC1918 pod range.
+      TrustedProxies:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+      # rdpgw's NewHandler panics on an empty Hosts list even when
+      # HostSelection=any (see cmd/rdpgw/web/web.go). The real routing
+      # target comes from each PAA's `remoteServer` claim — this is just
+      # a placeholder to satisfy the startup check.
+      Hosts:
+        - "unused.invalid:3389"
+    Header:
+      UserHeader: X-Forwarded-User
+      TrustedProxies:
+        - 127.0.0.1/32
+    Caps:
+      TokenAuth: true
+      SmartCardAuth: true
+      IdleTimeout: 0
+      RedirectAll: true
+    Security:
+      # PAATokenSigningKey is injected via env so the koanf env provider
+      # unmarshals it into Security.PAATokenSigningKey before rdpgw's
+      # !=32-char auto-regenerate kicks in. The value must be IDENTICAL
+      # to the one in oklavier-agent-gateway-key (and therefore identical
+      # to what the core stored on the `agent` row at enrolment).
+      #
+      # VerifyClientIp ON: the .rdp file is bound to the user's WAN IP
+      # at mint time (Fiber TrustedProxyConfig resolves it on the core
+      # side). Combined with the 5-min PAA TTL it neutralises a stolen
+      # .rdp unless the attacker shares the user's NAT egress.
+      VerifyClientIp: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oklavier-agent-rdpgw
+  namespace: {{ include "oklavier-agent.namespace" . }}
+  labels:
+    app: oklavier-agent-rdpgw
+    {{- include "oklavier-agent.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.gateway.rdpgw.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: oklavier-agent-rdpgw
+  template:
+    metadata:
+      labels:
+        app: oklavier-agent-rdpgw
+    spec:
+      automountServiceAccountToken: false
+      {{- if .Values.imagePullSecret.enabled }}
+      imagePullSecrets:
+        - name: {{ .Values.imagePullSecret.name }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+      containers:
+        - name: rdpgw
+          image: "{{ .Values.gateway.rdpgw.image.repository }}:{{ .Values.gateway.rdpgw.image.tag }}"
+          imagePullPolicy: {{ .Values.gateway.rdpgw.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - containerPort: 8443
+              name: gateway
+              protocol: TCP
+          env:
+            - name: RDPGW_SECURITY__PAATOKENSIGNINGKEY
+              valueFrom:
+                secretKeyRef:
+                  name: oklavier-agent-gateway-key
+                  key: key
+            # The upstream entrypoint writes an ephemeral cert before
+            # exec'ing — readOnlyRootFilesystem requires we redirect
+            # those paths to a writable /tmp emptyDir. Cert is unused
+            # (Tls: disable above).
+            - name: RDPGW_SERVER__CERT_FILE
+              value: /tmp/rdpgw-server.pem
+            - name: RDPGW_SERVER__KEY_FILE
+              value: /tmp/rdpgw-key.pem
+          args:
+            - "-c"
+            - "/etc/rdpgw/conf/rdpgw.yaml"
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/rdpgw/conf
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.gateway.rdpgw.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            initialDelaySeconds: 3
+            periodSeconds: 10
+      volumes:
+        - name: conf
+          configMap:
+            name: oklavier-agent-rdpgw
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oklavier-agent-rdpgw
+  namespace: {{ include "oklavier-agent.namespace" . }}
+spec:
+  selector:
+    app: oklavier-agent-rdpgw
+  ports:
+    - port: 443
+      targetPort: 8443
+      protocol: TCP
+{{- end }}

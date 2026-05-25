@@ -35,13 +35,18 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-        - name: state
-          {{- if .Values.state.persistence.enabled }}
-          persistentVolumeClaim:
-            claimName: oklavier-agent-state
-          {{- else }}
-          emptyDir: {}
-          {{- end }}
+        {{- if .Values.gateway.enabled }}
+        # Multi-region gateway signing key, shared with the in-cluster
+        # rdpgw deployment via the same Secret. The agent reads it at
+        # boot and re-enrolls with the core.
+        - name: gateway-key
+          secret:
+            secretName: oklavier-agent-gateway-key
+            defaultMode: 0400
+            items:
+              - key: key
+                path: gateway-signing.key
+        {{- end }}
         {{- if .Values.mtls.enabled }}
         - name: mtls
           secret:
@@ -59,8 +64,11 @@ spec:
           volumeMounts:
             - name: recordings
               mountPath: /tmp/guac-recordings
-            - name: state
+            {{- if .Values.gateway.enabled }}
+            - name: gateway-key
               mountPath: /var/lib/oklavier-agent
+              readOnly: true
+            {{- end }}
             {{- if .Values.mtls.enabled }}
             - name: mtls
               mountPath: /mtls
