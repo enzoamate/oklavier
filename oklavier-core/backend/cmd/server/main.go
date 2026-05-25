@@ -329,6 +329,16 @@ func main() {
 			ALTER TABLE workspace_session ADD COLUMN IF NOT EXISTS session_type TEXT DEFAULT 'container';
 			ALTER TABLE agent ADD COLUMN IF NOT EXISTS version TEXT DEFAULT '';
 		EXCEPTION WHEN others THEN NULL; END $$`,
+		// Multi-region gateway (issue #54, see docs/design/multi-region-gateway.md §4).
+		// gateway_signing_key_enc is base64-AES-GCM-encrypted-of-base64-of-raw-32B-key,
+		// reusing the existing internal/crypto helper that stores `enc:<...>` strings —
+		// matches how server_password etc. are encrypted on the workspace table.
+		`DO $$ BEGIN
+			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_hostname TEXT DEFAULT '';
+			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_signing_key_enc TEXT DEFAULT '';
+			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_loadbalancer_ip TEXT DEFAULT '';
+			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_state TEXT NOT NULL DEFAULT 'pending';
+		EXCEPTION WHEN others THEN NULL; END $$`,
 		// JWT auth: refresh token table
 		`CREATE TABLE IF NOT EXISTS refresh_token (
 			jti TEXT PRIMARY KEY,

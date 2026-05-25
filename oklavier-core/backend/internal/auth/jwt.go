@@ -145,15 +145,20 @@ type RDPGatewayClaims struct {
 	jwt.RegisteredClaims
 }
 
-// GenerateRDPGatewayToken mints a short-lived PAA token authorising a
-// single connection from `userID` to `vmHost`. The format is the exact
-// shape `bolkedebruin/rdpgw` expects: HS256, iss=rdpgw, aud=rdpgw-paa,
-// signed with the shared `Security.PAATokenSigningKey`.
+// GenerateRDPGatewayTokenWithSecret mints a short-lived PAA token
+// authorising a single connection from `userID` to `vmHost`, signing
+// it with the caller-supplied `signingKey`. The format is the exact
+// shape `bolkedebruin/rdpgw` expects: HS256, iss=rdpgw, aud=rdpgw-paa.
 //
-// `clientIP` is the public IP of the user making the request (typically
-// `c.IP()` on the Fiber side, resolved against the API's TrustedProxies
-// list so a forwarded address from the edge nginx wins over the pod IP).
-// When non-empty, rdpgw's `Security.VerifyClientIp: true` rejects any
+// Multi-region deployments mint with a PER-AGENT signing key so a
+// stolen PAA from region A is rejected by region B's rdpgw. The legacy
+// `GenerateRDPGatewayToken` calls into this with the process-wide
+// `rdpgwSecret` for single-region installs.
+//
+// `clientIP` is the public IP of the user (typically `c.IP()` on the
+// Fiber side, resolved against the API's TrustedProxies list so a
+// forwarded address from the edge nginx wins over the pod IP). When
+// non-empty, rdpgw's `Security.VerifyClientIp: true` rejects any
 // tunnel attempt that doesn't originate from the same IP within the
 // TTL — turning a stolen .rdp file into a paperweight unless the
 // attacker also shares the user's NAT egress.
@@ -162,8 +167,12 @@ type RDPGatewayClaims struct {
 // token only needs to live long enough for the RDP client to read the
 // .rdp file and complete the gateway handshake. Re-mint on every
 // `/sessions/:id/rdp` request.
-func GenerateRDPGatewayToken(userID, vmHost, clientIP string, ttl time.Duration) (string, error) {
-	if len(rdpgwSecret) == 0 {
+func GenerateRDPGatewayTokenWithSecret(
+	userID, vmHost, clientIP string,
+	ttl time.Duration,
+	signingKey []byte,
+) (string, error) {
+	if len(signingKey) == 0 {
 		return "", fmt.Errorf("rdpgw secret not configured")
 	}
 	if ttl <= 0 {
@@ -184,7 +193,15 @@ func GenerateRDPGatewayToken(userID, vmHost, clientIP string, ttl time.Duration)
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(rdpgwSecret)
+	return token.SignedString(signingKey)
+}
+
+// GenerateRDPGatewayToken is the single-region convenience that signs
+// with the process-wide `rdpgwSecret` set at boot via SetRDPGatewaySecret.
+// Multi-region deployments call GenerateRDPGatewayTokenWithSecret
+// directly with the per-agent key.
+func GenerateRDPGatewayToken(userID, vmHost, clientIP string, ttl time.Duration) (string, error) {
+	return GenerateRDPGatewayTokenWithSecret(userID, vmHost, clientIP, ttl, rdpgwSecret)
 }
 
 // --- Utility functions ---
