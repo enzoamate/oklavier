@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { Monitor, Play, Trash2, Copy, Maximize2, Loader2, Search, Globe, X, CheckCircle, Star } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
@@ -77,6 +77,73 @@ export default function WorkspacesPage() {
     return a.friendly_name.localeCompare(b.friendly_name);
   });
   const sessions = sessionsData?.sessions ?? [];
+
+  // Search + category filter (issue #61). State persists to
+  // localStorage so a reload doesn't wipe the operator's filter — the
+  // dashboard is a daily tool and forgetting context every refresh is
+  // friction. The persisted state is namespaced to oklavier:ws-* so
+  // it never collides with other apps if someone embeds us.
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeCategory, setActiveCategory] = useState<string>("__all__");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Hydrate the filter from localStorage on first mount. We do this
+  // in an effect (not useState initial) because Next.js SSR has no
+  // window — accessing it at module scope would crash hydration.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const q = window.localStorage.getItem("oklavier:ws-search");
+    const c = window.localStorage.getItem("oklavier:ws-category");
+    if (q) setSearchQuery(q);
+    if (c) setActiveCategory(c);
+    if (q) setSearchOpen(true);
+  }, []);
+
+  // Persist on change. The localStorage write is synchronous so a
+  // user typing fast doesn't lose keystrokes on a sudden tab close.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (searchQuery) window.localStorage.setItem("oklavier:ws-search", searchQuery);
+    else window.localStorage.removeItem("oklavier:ws-search");
+  }, [searchQuery]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (activeCategory !== "__all__") window.localStorage.setItem("oklavier:ws-category", activeCategory);
+    else window.localStorage.removeItem("oklavier:ws-category");
+  }, [activeCategory]);
+
+  // Available categories — derived from the live image list so a
+  // category that disappears from the data also disappears from the
+  // dropdown without a separate API call.
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const img of images) {
+      if (img.default_category) set.add(img.default_category);
+      for (const c of img.categories || []) if (c) set.add(c);
+    }
+    return Array.from(set).sort();
+  }, [images]);
+
+  // Filter pipeline: category first (cheap exact match), then a
+  // fuzzy-ish includes() on friendly_name + default_category. We
+  // skip Levenshtein because the list is small (≤ ~50 workspaces in
+  // practice) and substring matching is what users actually expect
+  // from a /workspaces search.
+  const filteredImages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return images.filter((img) => {
+      if (activeCategory !== "__all__") {
+        const cats = [img.default_category, ...(img.categories || [])].filter(Boolean);
+        if (!cats.includes(activeCategory)) return false;
+      }
+      if (q) {
+        const hay = (img.friendly_name + " " + (img.default_category || "")).toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [images, activeCategory, searchQuery]);
 
   const [selectedImage, setSelectedImage] = useState<WorkspaceImage | null>(null);
   const [openIn, setOpenIn] = useState("current");
@@ -344,9 +411,46 @@ export default function WorkspacesPage() {
           )}
         </div>
         <div className="flex items-center gap-2">
-          <button className="size-9 rounded-full backdrop-blur-sm bg-white/10 flex items-center justify-center text-white/80 hover:text-white hover:bg-white/20 transition-colors">
-            <Search className="size-4" />
-          </button>
+          {/* Inline search (issue #61). The icon expands to an input
+              when clicked; Escape collapses + clears, focus-on-open
+              so the operator can type immediately. */}
+          {searchOpen ? (
+            <div className="flex items-center gap-1 backdrop-blur-sm bg-white/10 rounded-full pl-3 pr-1 py-1">
+              <Search className="size-4 text-white/60 shrink-0" />
+              <input
+                ref={searchInputRef}
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setSearchQuery("");
+                    setSearchOpen(false);
+                  }
+                }}
+                placeholder={t("workspace.search_placeholder")}
+                className="bg-transparent outline-none text-white text-sm w-40 placeholder:text-white/40"
+              />
+              <button
+                onClick={() => {
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                }}
+                className="size-6 rounded-full hover:bg-white/10 flex items-center justify-center text-white/60 hover:text-white transition-colors"
+                aria-label={t("common.cancel")}
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setSearchOpen(true)}
+              className="size-9 rounded-full backdrop-blur-sm bg-white/10 flex items-center justify-center text-white/80 hover:text-white hover:bg-white/20 transition-colors"
+              aria-label={t("workspace.search_placeholder")}
+            >
+              <Search className="size-4" />
+            </button>
+          )}
           <LangSwitcher variant="dark" />
           <div className="relative">
             <button
@@ -623,7 +727,37 @@ export default function WorkspacesPage() {
 
       {/* App dock - centered (hidden during loading) */}
       {(launchPhase === "idle" || launchPhase === "modal" || launchPhase === "credentials" || launchPhase === "resume") && (
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10">
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 flex flex-col items-center gap-4">
+          {/* Category filter pills (issue #61). Only render when
+              there are categories — single-category orgs don't need
+              the visual noise. */}
+          {categories.length > 1 && (
+            <div className="flex flex-wrap justify-center gap-2 max-w-4xl">
+              <button
+                onClick={() => setActiveCategory("__all__")}
+                className={`text-xs px-3 py-1 rounded-full backdrop-blur-sm transition-colors ${
+                  activeCategory === "__all__"
+                    ? "bg-oklavier-blue text-white"
+                    : "bg-white/10 text-white/70 hover:bg-white/20"
+                }`}
+              >
+                {t("workspace.all_categories")}
+              </button>
+              {categories.map((c) => (
+                <button
+                  key={c}
+                  onClick={() => setActiveCategory(c)}
+                  className={`text-xs px-3 py-1 rounded-full backdrop-blur-sm transition-colors ${
+                    activeCategory === c
+                      ? "bg-oklavier-blue text-white"
+                      : "bg-white/10 text-white/70 hover:bg-white/20"
+                  }`}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+          )}
           {images.length === 0 ? (
             <div className="backdrop-blur-xl bg-black/30 border border-white/10 rounded-2xl px-6 py-4 shadow-2xl flex items-center gap-3 text-white/60">
               {!imagesData ? (
@@ -638,9 +772,14 @@ export default function WorkspacesPage() {
                 </>
               )}
             </div>
+          ) : filteredImages.length === 0 ? (
+            <div className="backdrop-blur-xl bg-black/30 border border-white/10 rounded-2xl px-6 py-4 shadow-2xl flex items-center gap-3 text-white/60">
+              <Search className="size-5" />
+              <span>{t("workspace.no_match")}</span>
+            </div>
           ) : (
             <div className="flex flex-wrap justify-center gap-4 max-w-4xl">
-              {images.map((image) => (
+              {filteredImages.map((image) => (
                 <button
                   key={image.image_id}
                   onClick={() => handleAppClick(image)}
