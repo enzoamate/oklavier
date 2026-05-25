@@ -1669,6 +1669,9 @@ func main() {
 	admin.Post("/agents/deploy-manifest", agentHandler.GetDeployManifest)
 	admin.Post("/agents/deploy", agentHandler.DeployAgent)
 
+	// Usage analytics for the admin dashboard (issue #79).
+	admin.Get("/analytics", adminHandler.GetUsageAnalytics)
+
 	// TSE multi-user pool admin (issue #47, Phase 1). Register/list/drain
 	// Windows TSE hosts. Capacity reads stay on the user-facing path —
 	// see `authenticated.Get("/workspaces/:id/tse/capacity", ...)`.

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Users, Play, ArrowLeft, Image, Shield, KeyRound, UsersRound, Loader2, Server, ScrollText, LayoutDashboard, User, Palette, HardDrive, Video, Activity, Link as LinkIcon, Download, Globe2, Webhook } from "lucide-react";
+import { Users, Play, ArrowLeft, Image, Shield, KeyRound, UsersRound, Loader2, Server, ScrollText, LayoutDashboard, User, Palette, HardDrive, Video, Activity, Link as LinkIcon, Download, Globe2, Webhook, BarChart3 } from "lucide-react";
 import { useSession, signOut } from "@/lib/auth-client";
 import { useEffect } from "react";
 import { LangSwitcher } from "@/components/lang-switcher";
@@ -50,6 +50,7 @@ function useNavSections(t: (key: string) => string) {
     {
       label: t("admin.debug"),
       items: [
+        { href: "/admin/analytics", label: t("admin.analytics.title"), icon: BarChart3 },
         { href: "/admin/health", label: t("admin.health.title"), icon: Activity },
         { href: "/admin/logs", label: t("admin.logs.title"), icon: ScrollText },
         { href: "/admin/audit", label: t("admin.audit.title"), icon: Shield },

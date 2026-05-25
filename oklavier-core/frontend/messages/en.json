@@ -420,6 +420,18 @@
       "key_warning": "This key will never be shown again. If you lose it, you'll need to create a new service account.",
       "empty": "No service accounts created yet"
     },
+    "analytics": {
+      "title": "Analytics",
+      "subtitle": "Cluster usage: sessions, users, top workspaces",
+      "active_now": "Active sessions",
+      "sessions_30d": "Sessions (30d)",
+      "distinct_users_30d": "Unique users (30d)",
+      "sessions_total": "Sessions total",
+      "sessions_per_day": "Sessions per day",
+      "top_workspaces": "Top workspaces",
+      "last_30d": "Last 30 days",
+      "no_data": "No data yet"
+    },
     "webhooks": {
       "title": "Webhooks",
       "subtitle": "Signed (HMAC-SHA256) HTTP notifications fired on session events — for Slack, Teams, n8n, or your own receiver.",

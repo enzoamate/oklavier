@@ -420,6 +420,18 @@
       "key_warning": "Cette clé ne sera plus jamais affichée. Si tu la perds, il faudra en générer une nouvelle.",
       "empty": "Aucun service account créé"
     },
+    "analytics": {
+      "title": "Analytique",
+      "subtitle": "Utilisation du cluster : sessions, utilisateurs, workspaces populaires",
+      "active_now": "Sessions actives",
+      "sessions_30d": "Sessions (30j)",
+      "distinct_users_30d": "Utilisateurs uniques (30j)",
+      "sessions_total": "Total sessions",
+      "sessions_per_day": "Sessions par jour",
+      "top_workspaces": "Workspaces les plus utilisés",
+      "last_30d": "30 derniers jours",
+      "no_data": "Pas encore de données"
+    },
     "webhooks": {
       "title": "Webhooks",
       "subtitle": "Notifications HTTP signées (HMAC-SHA256) émises sur les événements de session — vers Slack, Teams, n8n, ou ton propre récepteur.",
