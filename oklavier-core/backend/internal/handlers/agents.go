@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"log"
@@ -66,6 +67,102 @@ func (h *AgentHandler) Heartbeat(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"status": "ok"})
+}
+
+// EnrollGateway lets a regional agent register its RD-Gateway routing
+// details with the core. The agent generates a 32-byte HMAC signing
+// key locally (once, persisted on a PVC mode 0600), then POSTs:
+//
+//   POST /api/agent/enroll
+//   X-Agent-Token: <agent's bootstrap token>
+//   { "gateway_hostname": "gw-paris.oklavier.example.com",
+//     "gateway_loadbalancer_ip": "192.0.2.50",
+//     "gateway_signing_key":   "<base64-encoded raw 32 bytes>" }
+//
+// The core encrypts the signing key with the cluster encryption key
+// before storing (`agent.gateway_signing_key_enc`). From then on,
+// PAA tokens minted for sessions on this agent's region use this key,
+// and the regional rdpgw's `RDPGW_SECURITY__PAATOKENSIGNINGKEY` is
+// expected to match (the agent itself bootstraps the rdpgw pod with
+// the same value from a local Secret).
+//
+// Idempotent: calling enroll again rotates the key. Old PAA tokens
+// (TTL 5 min) drain naturally — no in-flight session breaks.
+//
+// SECURITY: the only thing the core trusts here is X-Agent-Token to
+// resolve the agent identity. The hostname / IP / signing key are
+// caller-controlled. A compromised agent token can therefore reroute
+// its OWN gateway to attacker-controlled infra, but cannot affect
+// other agents' regions because the per-agent encryption is bound to
+// the agent id row, not to a global key.
+func (h *AgentHandler) EnrollGateway(c *fiber.Ctx) error {
+	agentID, _ := c.Locals("agent_id").(string)
+	if agentID == "" {
+		return c.Status(401).JSON(fiber.Map{"error": "agent token required"})
+	}
+
+	var req struct {
+		GatewayHostname        string `json:"gateway_hostname"`
+		GatewayLoadbalancerIP  string `json:"gateway_loadbalancer_ip"`
+		GatewaySigningKeyB64   string `json:"gateway_signing_key"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid body"})
+	}
+
+	hostname := strings.TrimSpace(req.GatewayHostname)
+	if hostname == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "gateway_hostname required"})
+	}
+	// Reject schemes — the .rdp's `gatewayhostname` is a bare host[:port]
+	// per Microsoft's spec. If we let this slip, mstsc would refuse to
+	// open the file with a cryptic error.
+	if strings.Contains(hostname, "://") {
+		return c.Status(400).JSON(fiber.Map{"error": "gateway_hostname must be a bare host[:port], no scheme"})
+	}
+
+	if req.GatewaySigningKeyB64 == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "gateway_signing_key (base64) required"})
+	}
+	rawKey, err := decodeAgentKey(req.GatewaySigningKeyB64)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	// rdpgw silently regenerates a fresh random key when PAATokenSigningKey
+	// is not exactly 32 chars (cmd/rdpgw/config/configuration.go), which
+	// would break PAA verification end-to-end with no obvious error. Pin
+	// here at the API door so the operator sees the problem immediately.
+	if len(rawKey) != 32 {
+		return c.Status(400).JSON(fiber.Map{
+			"error": fmt.Sprintf("gateway_signing_key must decode to exactly 32 bytes, got %d", len(rawKey)),
+		})
+	}
+
+	if err := h.DB.SetAgentGatewayConfig(agentID, hostname, req.GatewayLoadbalancerIP, rawKey); err != nil {
+		log.Printf("EnrollGateway DB error for %s: %v", agentID, err)
+		return c.Status(500).JSON(fiber.Map{"error": "failed to persist gateway config"})
+	}
+
+	return c.JSON(fiber.Map{
+		"agent_id":          agentID,
+		"enrollment_status": "ready",
+	})
+}
+
+// decodeAgentKey accepts the signing key as either base64-standard or
+// base64-url, with or without padding. Returns the raw bytes.
+func decodeAgentKey(s string) ([]byte, error) {
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b, nil
+		}
+	}
+	return nil, fmt.Errorf("gateway_signing_key is not valid base64")
 }
 
 // Admin: list agents (paginated).

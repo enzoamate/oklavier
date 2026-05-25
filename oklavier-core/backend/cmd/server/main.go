@@ -1190,6 +1190,11 @@ func main() {
 	// Agent management
 	agentHandler := &handlers.AgentHandler{DB: database}
 	agentAPI.Post("/heartbeat", agentHandler.Heartbeat)
+	// Multi-region gateway enrollment (issue #55).
+	// Agent calls this once at install + each time its gateway-signing-key
+	// rotates. Idempotent. SetAgentGatewayConfig encrypts the key with
+	// the cluster encryption key before storing.
+	agentAPI.Post("/enroll", agentHandler.EnrollGateway)
 	agentAPI.Post("/destroy-session", func(c *fiber.Ctx) error {
 		var req struct {
 			SessionID string `json:"session_id"`
