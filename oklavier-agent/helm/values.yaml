@@ -11,6 +11,22 @@ agent:
   jwtSecret: ""    # Same as core JWT_SECRET — for session token verification
   valkeyURL: "oklavier-valkey.oklavier.svc.cluster.local:6379"
   guacdAddress: "guacd:4822"
+  # Multi-region gateway (issue #55). When set, the agent registers this
+  # hostname + a per-agent HMAC signing key with the core on boot so PAA
+  # tokens for sessions on this agent are routed through the local rdpgw.
+  # Leave empty to keep the legacy single-gateway model (core uses
+  # OKLAVIER_RDPGW_HOST / OKLAVIER_RDPGW_SECRET env).
+  gatewayHostname: ""
+  gatewayLoadbalancerIP: ""
+
+# Persistent state for the agent itself (currently: gateway signing key).
+# Tiny — defaults to 64Mi RWO. Disable to fall back to legacy single-gateway.
+state:
+  persistence:
+    enabled: true
+    size: 64Mi
+    storageClass: ""
+    accessMode: ReadWriteOnce
 
 # Opt-in mutual TLS for agent ↔ core. When enabled, the secret must contain
 # tls.crt + tls.key + ca.crt (typical cert-manager Certificate output).

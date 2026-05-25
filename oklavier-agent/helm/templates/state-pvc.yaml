@@ -1,0 +1,24 @@
+{{- if .Values.state.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: oklavier-agent-state
+  namespace: {{ include "oklavier-agent.namespace" . }}
+  labels:
+    {{- include "oklavier-agent.labels" . | nindent 4 }}
+  # Survive helm uninstall — losing the gateway signing key means the
+  # core would mint PAA tokens that rdpgw can no longer verify until the
+  # agent re-enrolls (which happens on next boot, so the window is short,
+  # but any in-flight token would break). Keep the PVC around explicitly.
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - {{ .Values.state.persistence.accessMode | default "ReadWriteOnce" }}
+  resources:
+    requests:
+      storage: {{ .Values.state.persistence.size }}
+  {{- if .Values.state.persistence.storageClass }}
+  storageClassName: {{ .Values.state.persistence.storageClass | quote }}
+  {{- end }}
+{{- end }}
