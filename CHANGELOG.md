@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.3.0](https://github.com/enzoamate/oklavier/compare/v1.2.0...v1.3.0) (2026-05-25)
+
+
+### Features
+
+* **admin:** per-user concurrent session quota ([#77](https://github.com/enzoamate/oklavier/issues/77)) ([ecbf610](https://github.com/enzoamate/oklavier/commit/ecbf610b43a2c29f50fe3a98800c5dc357ad282a))
+* **admin:** service accounts + scoped API keys ([#75](https://github.com/enzoamate/oklavier/issues/75)) ([a820cec](https://github.com/enzoamate/oklavier/commit/a820cec30507cb2906f22b2e70a3b769a204c150))
+* **admin:** usage analytics dashboard ([#79](https://github.com/enzoamate/oklavier/issues/79)) ([6542b65](https://github.com/enzoamate/oklavier/commit/6542b6555e7aac2a29a59de704e586fbe31e9cc1))
+* **api:** real-time notifications via WebSocket ([#62](https://github.com/enzoamate/oklavier/issues/62)) ([07d385c](https://github.com/enzoamate/oklavier/commit/07d385c41396729b987a45303ffa3a1f994a5172))
+* **api:** signed outbound webhooks on session events ([#76](https://github.com/enzoamate/oklavier/issues/76)) ([916a4e7](https://github.com/enzoamate/oklavier/commit/916a4e70268169389f53eda2b76af871202db40e))
+* **workspaces:** wire search bar + category filter ([#61](https://github.com/enzoamate/oklavier/issues/61)) ([eb1cb3a](https://github.com/enzoamate/oklavier/commit/eb1cb3ab122008e28f15572486290f0025ce51b4))
+
+
+### Bug Fixes
+
+* **helm:** allow agent→valkey cross-ns ingress ([db60087](https://github.com/enzoamate/oklavier/commit/db600877613791704eb492203d6f1ecd7190be66))
+
 ## [1.2.0](https://github.com/enzoamate/oklavier/compare/v1.1.0...v1.2.0) (2026-05-25)
 
 
