@@ -7,9 +7,21 @@ import type { NextConfig } from "next";
 //   in the OIDC callback fragment).
 // - Permissions-Policy disables features the app does not need.
 //
-// `unsafe-inline` is enabled for `style-src` because Next.js / Tailwind
-// emit inline styles. `script-src` allows the Guacamole CDN bundle that
-// the recordings player loads — narrow this further with SRI when possible.
+// `unsafe-inline` is retained for `style-src` because Next.js / Tailwind
+// emit inline styles at build time (statically; nothing user-controlled
+// reaches there). `script-src` still allows the Guacamole CDN bundle
+// loaded by the session recording player — tracked for self-hosting in
+// a follow-up so this trust can come out.
+//
+// `connect-src` used to read `'self' wss: https:` which let JS in the
+// dashboard fetch ANY https/wss endpoint — a useful pivot for an XSS.
+// We've narrowed it to: same-origin (BFF + WebSocket for agent/viewer)
+// + an opt-in allow-list (OKLAVIER_ALLOWED_CONNECT_HOSTS) for operators
+// that proxy their own IdP / 3rd-party at runtime. Empty by default.
+const extraConnect = (process.env.OKLAVIER_ALLOWED_CONNECT_HOSTS || "")
+  .split(",").map(s => s.trim()).filter(Boolean);
+const connectSrc = ["'self'", ...extraConnect].join(" ");
+
 const cspDirectives = [
   "default-src 'self'",
   "base-uri 'self'",
@@ -21,7 +33,7 @@ const cspDirectives = [
   "font-src 'self' data:",
   "style-src 'self' 'unsafe-inline'",
   "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
-  "connect-src 'self' wss: https:",
+  `connect-src ${connectSrc}`,
   "worker-src 'self' blob:",
 ];
 

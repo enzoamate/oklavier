@@ -51,7 +51,14 @@
     "invalid_credentials": "Invalid credentials",
     "server_error": "Server connection error",
     "logout": "Logout",
-    "administrator": "Administrator"
+    "administrator": "Administrator",
+    "cancel": "Cancel",
+    "redirecting": "Redirecting...",
+    "desktop_title": "Connect Oklavier Desktop",
+    "desktop_body": "The Oklavier Desktop app needs access to your workspaces.",
+    "desktop_allow": "Authorize",
+    "desktop_redirecting": "Redirecting to the app...",
+    "desktop_bad_params": "Invalid authorization link. Restart sign-in from the Desktop app."
   },
   "workspace": {
     "title": "Workspaces",

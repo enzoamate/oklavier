@@ -51,7 +51,14 @@
     "invalid_credentials": "Identifiants incorrects",
     "server_error": "Erreur de connexion au serveur",
     "logout": "D\u00e9connexion",
-    "administrator": "Administrateur"
+    "administrator": "Administrateur",
+    "cancel": "Annuler",
+    "redirecting": "Redirection...",
+    "desktop_title": "Connecter Oklavier Desktop",
+    "desktop_body": "L'application Oklavier Desktop a besoin d'acc\u00e9der \u00e0 vos workspaces.",
+    "desktop_allow": "Autoriser",
+    "desktop_redirecting": "Redirection vers l'application...",
+    "desktop_bad_params": "Lien d'autorisation invalide. Relancez la connexion depuis l'application Desktop."
   },
   "workspace": {
     "title": "Espaces de travail",

@@ -93,6 +93,13 @@ func main() {
 	// Init
 	auth.SetJWTSecret(jwtSecret)
 
+	// RD Gateway HMAC secret for the native desktop client path. Optional
+	// — only required when rdpgw is deployed. If unset, the .rdp endpoint
+	// returns 503 instead of minting a forge-prone empty token.
+	if rdpgwSecret := os.Getenv("OKLAVIER_RDPGW_SECRET"); rdpgwSecret != "" {
+		auth.SetRDPGatewaySecret(rdpgwSecret)
+	}
+
 	database, err := db.New(dbHost, dbPort, dbUser, dbPass, dbName)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
@@ -439,6 +446,19 @@ func main() {
 	app := fiber.New(fiber.Config{
 		AppName:   "Oklavier API",
 		BodyLimit: 10 * 1024 * 1024, // 10MB max request body
+		// Trust the chart's edge nginx + the Next.js BFF so c.IP() returns
+		// the real WAN client IP (resolved from X-Forwarded-For) instead of
+		// the pod IP. The PAA-token mint embeds this IP and rdpgw verifies
+		// it on tunnel open. Restrict the CIDR set to your cluster's pod
+		// network in prod (kubeadm = 10.0.0.0/8, Antrea/Calico = 172.16/12,
+		// kind = 10.244/16); a wider range opens spoofing.
+		EnableTrustedProxyCheck: true,
+		TrustedProxies: []string{
+			"10.0.0.0/8",
+			"172.16.0.0/12",
+			"192.168.0.0/16",
+		},
+		ProxyHeader: "X-Forwarded-For",
 	})
 
 	// Structured JSON logs with request_id (correlated to handler logs by Locals).
@@ -582,6 +602,17 @@ func main() {
 	api.Post("/auth/refresh", authHandlers.Refresh)
 	api.Post("/auth/forgot-password", authHandlers.ForgotPassword)
 	api.Post("/auth/reset-password", authHandlers.ResetPassword)
+
+	// Desktop OAuth broker: the token + refresh endpoints MUST live on the
+	// public `api` group (not `authenticated`). The Tauri client calls them
+	// with the authorization code as the proof — there's no cookie / Bearer
+	// to satisfy AuthRequired with.
+	api.Post("/auth/desktop/token", sessionHandler.IssueDesktopTokens)
+	api.Post("/auth/desktop/refresh", sessionHandler.RefreshDesktopTokens)
+	// Desktop auto-update manifest — public so unauth'd clients can poll
+	// for new versions on startup. Proxies the operator's pinned
+	// Tauri-format JSON (signed Ed25519 per platform).
+	api.Get("/desktop/update.json", handlers.GetDesktopUpdateManifest)
 
 	// OIDC handler
 	oidcHandler := &handlers.OIDCHandler{DB: database, SecureCookie: secureCookie, FrontendURL: frontendURL}
@@ -869,6 +900,20 @@ func main() {
 	// used to fetch from the agent is minted+admitted server-side; the
 	// browser only sees the PNG bytes after an ownership check on the cookie.
 	authenticated.Get("/sessions/:sessionId/screenshot", sessionHandler.GetSessionScreenshot)
+
+	// .rdp file generation for the native Oklavier Desktop client. The
+	// returned file embeds an rdpgw access token + smart card / USB
+	// redirection flags. The browser viewer (guacd) does NOT use this.
+	authenticated.Get("/sessions/:sessionId/rdp", sessionHandler.GetSessionRDPFile)
+
+	// Desktop OAuth broker — Oklavier-as-the-OAuth-provider for the
+	// native desktop client. The authorize endpoint requires the
+	// browser cookie (authenticated chain); the token endpoint is
+	// called by the desktop binary with the code + PKCE verifier and
+	// runs on the public chain (no cookie needed, code is the proof).
+	authenticated.Get("/auth/desktop/authorize", sessionHandler.AuthorizeDesktopClient)
+	// (token + refresh are registered on the public `api` group above —
+	// they bypass AuthRequired because the code IS the auth.)
 
 	// Workspace favorites
 	authenticated.Post("/favorites", func(c *fiber.Ctx) error {

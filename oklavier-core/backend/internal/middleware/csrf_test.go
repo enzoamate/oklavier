@@ -37,7 +37,7 @@ func runCSRF(t *testing.T, allowed []string, method, origin, fetchSite, authHead
 }
 
 func TestCSRFGuard(t *testing.T) {
-	allowed := []string{"https://oklavier.k0be.io"}
+	allowed := []string{"https://oklavier.example.com"}
 
 	cases := []struct {
 		name   string
@@ -54,7 +54,7 @@ func TestCSRFGuard(t *testing.T) {
 
 		// Same-origin → allow.
 		{"POST same-origin (Sec-Fetch-Site)", "POST", "", "same-origin", "", "", 200},
-		{"POST allowed Origin", "POST", "https://oklavier.k0be.io", "", "", "", 200},
+		{"POST allowed Origin", "POST", "https://oklavier.example.com", "", "", "", 200},
 		{"POST same-site Sec-Fetch", "POST", "", "same-site", "", "", 200},
 		{"POST none Sec-Fetch (typed URL)", "POST", "", "none", "", "", 200},
 
@@ -83,11 +83,11 @@ func TestCSRFGuard(t *testing.T) {
 
 func TestCSRFGuard_TrailingSlash(t *testing.T) {
 	// Trailing slashes in OKLAVIER_ALLOWED_ORIGINS / Origin must not break the match.
-	allowed := []string{"https://oklavier.k0be.io/"}
-	if got := runCSRF(t, allowed, "POST", "https://oklavier.k0be.io", "", "", ""); got != 200 {
+	allowed := []string{"https://oklavier.example.com/"}
+	if got := runCSRF(t, allowed, "POST", "https://oklavier.example.com", "", "", ""); got != 200 {
 		t.Fatalf("trailing slash in allowlist: got %d", got)
 	}
-	if got := runCSRF(t, allowed, "POST", "https://oklavier.k0be.io/", "", "", ""); got != 200 {
+	if got := runCSRF(t, allowed, "POST", "https://oklavier.example.com/", "", "", ""); got != 200 {
 		t.Fatalf("trailing slash in Origin: got %d", got)
 	}
 }

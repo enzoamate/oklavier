@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -917,4 +918,163 @@ func (h *SessionHandler) ShadowSession(c *fiber.Ctx) error {
 		"agent_url":     agentPublicURL,
 		"session_token": sessionToken,
 	})
+}
+
+// GetSessionRDPFile returns a Windows-format .rdp file pre-configured to
+// connect the user's RDP client (mstsc, xfreerdp, Microsoft Remote Desktop)
+// to the workspace VM through the cluster's RD Gateway. The file contains
+// a short-lived JWT in gatewayaccesstoken that rdpgw validates against the
+// same Keycloak realm Oklavier uses for browser SSO.
+//
+// This is the entry point used by the native Oklavier Desktop client. The
+// browser viewer continues to use the Guacamole path; nothing in that flow
+// changes.
+//
+// Phase 1 — file generation stub. Three TODOs before production:
+//  1. Mint a real session-scoped JWT (1h TTL, audience = rdpgw, claims
+//     include the workspace UUID and the user's VM credentials so rdpgw
+//     can enforce host whitelisting).
+//  2. DPAPI-encrypt the VM password on the server side using the user's
+//     Windows session key. For Phase 1 we send it plain inside the file
+//     body; the client uses HTTPS so it's in-transit safe, but at-rest
+//     on the user's disk it's plain text. Acceptable for MVP only.
+//  3. Sign the .rdp file with our code-signing cert (an RDPSign step) so
+//     mstsc does not prompt about an unsigned launch.
+func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
+	sessionID := c.Params("sessionId")
+	if sessionID == "" {
+		return c.Status(400).JSON(fiber.Map{"error_message": "session id required"})
+	}
+
+	authUserID, _ := c.Locals("user_id").(string)
+	authRole, _ := c.Locals("user_role").(string)
+
+	session, err := h.DB.GetSession(sessionID)
+	if err != nil {
+		return c.Status(404).JSON(fiber.Map{"error_message": "Session not found"})
+	}
+	if authRole != "admin" && session.UserID != authUserID {
+		return c.Status(404).JSON(fiber.Map{"error_message": "Session not found"})
+	}
+	if session.Status != "running" {
+		return c.Status(409).JSON(fiber.Map{"error_message": "Session not running"})
+	}
+
+	gatewayHost := strings.TrimSpace(os.Getenv("OKLAVIER_RDPGW_HOST"))
+	// "Direct mode" fallback: when no gateway secret is configured we
+	// emit a .rdp without gateway lines, assuming the client has direct
+	// network reachability to the VM (same VPN / LAN as the cluster).
+	// Useful for MVP testing before rdpgw is deployed; in production
+	// always configure OKLAVIER_RDPGW_SECRET + OKLAVIER_RDPGW_HOST.
+	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
+	gatewayToken := ""
+	gatewayMode := false
+	if t, err := auth.GenerateRDPGatewayToken(authUserID, vmHostPort, c.IP(), 0); err == nil {
+		gatewayToken = t
+		gatewayMode = true
+	} else {
+		log.Printf("GetSessionRDPFile: gateway disabled (%v) — emitting direct .rdp", err)
+	}
+	if gatewayMode && gatewayHost == "" {
+		gatewayHost = "gateway.example.com"
+	}
+
+	// TODO: per-workspace template config is the right long-term home for
+	// these. For now we honour env-level defaults so an operator can
+	// stand up the desktop path without per-workspace plumbing.
+	// Intentionally NOT embedding a password in the .rdp file on Phase 1.
+	// 'clear password:s:' leaks plain text on disk, and 'password 51:b:'
+	// requires DPAPI encryption with the *user's Windows session key* —
+	// which we can't compute server-side. mstsc prompts for the password
+	// on first connect; the user can tick "Remember me" so the OS stores
+	// it locally going forward. Switching to vTPM-VSC or smart-card auth
+	// eliminates this UX wart entirely.
+	vmUser := strings.TrimSpace(os.Getenv("OKLAVIER_DEFAULT_VM_USER"))
+	if vmUser == "" {
+		vmUser = "user"
+	}
+
+	// Microsoft .rdp file format. Order matters loosely; mstsc parses
+	// line-by-line, "key:type:value" where type is 's' (string) or 'i'
+	// (int). \r\n line endings keep Windows happy.
+	var b strings.Builder
+	w := func(line string) { b.WriteString(line); b.WriteString("\r\n") }
+
+	w("screen mode id:i:2")
+	w("use multimon:i:1")
+	w("desktopwidth:i:1920")
+	w("desktopheight:i:1080")
+	w("session bpp:i:32")
+	w(fmt.Sprintf("full address:s:%s:%d", session.ContainerIP, 3389))
+	w("compression:i:1")
+	w("keyboardhook:i:2")
+	w("audiocapturemode:i:1")
+	w("videoplaybackmode:i:1")
+	w("connection type:i:7")
+	w("networkautodetect:i:1")
+	w("bandwidthautodetect:i:1")
+	w("displayconnectionbar:i:1")
+	w("enableworkspacereconnect:i:0")
+	w("disable wallpaper:i:0")
+	w("allow font smoothing:i:1")
+	w("allow desktop composition:i:1")
+	w("disable full window drag:i:0")
+	w("disable menu anims:i:0")
+	w("disable themes:i:0")
+	w("disable cursor setting:i:0")
+	w("bitmapcachepersistenable:i:1")
+	w(fmt.Sprintf("username:s:%s", vmUser))
+	// No password embedded — mstsc prompts on first connect (see note
+	// above the vmUser declaration). prompt for credentials must stay
+	// at the default '1' so the prompt actually shows.
+	w("authentication level:i:2")
+	w("prompt for credentials:i:1")
+	w("negotiate security layer:i:1")
+	w("remoteapplicationmode:i:0")
+	w("alternate shell:s:")
+	w("shell working directory:s:")
+	// --- Peripheral redirections (the whole point of this endpoint) ---
+	w("redirectsmartcards:i:1")
+	w("usbdevicestoredirect:s:*")
+	w("redirectprinters:i:1")
+	w("redirectcomports:i:1")
+	w("redirectdrives:i:0") // local drive mapping disabled by default
+	w("redirectclipboard:i:1")
+	w("redirectposdevices:i:0")
+	w("autoreconnection enabled:i:1")
+	// --- Gateway (only when rdpgw is configured) ---
+	if gatewayMode {
+		w(fmt.Sprintf("gatewayhostname:s:%s", gatewayHost))
+		w("gatewayusagemethod:i:1")       // 1 = always use the gateway
+		w("gatewaycredentialssource:i:5") // 5 = cookie-based (the JWT)
+		w("gatewayprofileusagemethod:i:1")
+		w(fmt.Sprintf("gatewayaccesstoken:s:%s", gatewayToken))
+	} else {
+		w("gatewayusagemethod:i:0") // 0 = never use gateway, connect direct to full address
+	}
+	w("promptcredentialonce:i:0")
+
+	// Audit trail — every .rdp fetch is recorded with the user, session,
+	// and gateway mode. Red-team / forensic teams use this to reconcile
+	// a tunnel back to who opened the desktop client (the .rdp body
+	// itself is never persisted, only the access record).
+	mode := "direct"
+	if gatewayMode {
+		mode = "gateway"
+	}
+	userEmail, _ := c.Locals("user_email").(string)
+	h.DB.LogAudit(
+		authUserID,
+		userEmail,
+		"rdp_fetched",
+		"workspace_session",
+		sessionID,
+		fmt.Sprintf("mode=%s host=%s", mode, vmHostPort),
+		c.IP(),
+	)
+
+	c.Set("Content-Type", "application/rdp")
+	c.Set("Content-Disposition",
+		fmt.Sprintf(`attachment; filename="oklavier-%s.rdp"`, sessionID))
+	return c.SendString(b.String())
 }

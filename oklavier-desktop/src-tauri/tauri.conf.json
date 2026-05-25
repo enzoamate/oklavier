@@ -1,0 +1,78 @@
+{
+  "$schema": "https://schema.tauri.app/config/2.0.0",
+  "productName": "Oklavier",
+  "version": "0.1.1",
+  "identifier": "io.oklavier.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Oklavier",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 720,
+        "minHeight": 500,
+        "resizable": true,
+        "fullscreen": false,
+        "decorations": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "publisher": "Enzo AMATE",
+    "category": "Productivity",
+    "shortDescription": "Oklavier virtual workspaces",
+    "longDescription": "Connect to your Oklavier virtual workspaces with full smart card and USB device support.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "wix": {
+        "language": ["fr-FR", "en-US"]
+      },
+      "nsis": {
+        "languages": ["French", "English"],
+        "displayLanguageSelector": false
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "freerdp2-x11 | freerdp2-wayland | xfreerdp3 | freerdp3-x11"
+        ]
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["oklavier"]
+      }
+    },
+    "updater": {
+      "endpoints": [
+        "https://placeholder.invalid/never-hit/update.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY3MkVGQkUwNzY2RDc0MzYKUldRMmRHMTI0UHN1OTJJcVpmdGs0b21STVlUck92aEo5aC9TRjN3QThWYWFRMmlUUVhSNzA4R1kK"
+    }
+  }
+}
