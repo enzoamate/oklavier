@@ -29,6 +29,7 @@ import (
 	"oklavier-api/internal/metrics"
 	"oklavier-api/internal/middleware"
 	mtlsLib "oklavier-api/internal/mtls"
+	"oklavier-api/internal/notifications"
 	"oklavier-api/internal/webhooks"
 )
 
@@ -562,6 +563,13 @@ func main() {
 	// double-delivered. Safe to start before route registration.
 	webhooks.NewDispatcher(database.DB).Start()
 
+	// Real-time notifications hub (issue #62). In-process pub/sub for
+	// the /api/notifications/ws endpoint registered below. Phase 1 is
+	// single-replica; multi-pod fan-out via Valkey lands when we
+	// horizontally scale the API.
+	notifHub := notifications.New()
+	sessionHandler.Notifications = notifHub
+
 	// Fiber app
 	app := fiber.New(fiber.Config{
 		AppName:   "Oklavier API",
@@ -1005,6 +1013,13 @@ func main() {
 		}
 		return middleware.AuthRequired(database.DB, blacklist)(c)
 	})
+
+	// Real-time notifications WebSocket (issue #62). Mounted OUTSIDE
+	// the `authenticated` group because the upgrade can't carry a
+	// cookie cleanly on every browser — the UpgradeGuard accepts both
+	// the cookie path AND `?token=<jwt>` for environments where the
+	// dashboard runs on a different origin from the API.
+	api.Get("/notifications/ws", notifications.UpgradeGuard(nil), notifications.WSHandler(notifHub, frontendURL))
 
 	// Auth routes requiring session
 	authenticated.Get("/auth/me", authHandlers.Me)

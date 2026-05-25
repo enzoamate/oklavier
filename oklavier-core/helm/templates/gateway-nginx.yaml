@@ -51,6 +51,11 @@ data:
       # the Service name at worker start, which is fine for these stable
       # in-namespace services.
       upstream oklavier_front { server oklavier-front:{{ (.Values.front.service).port | default 80 }}; }
+      # Backend upstream for the WebSocket path (issue #62). Goes
+      # directly to the Go API service — Next.js can't proxy WS
+      # cleanly with its rewrites, and the BFF detour would force us
+      # to keep a parallel WS endpoint inside next.
+      upstream oklavier_api   { server oklavier-api:{{ (.Values.api.service).port | default 8080 }}; }
       {{- if .Values.rdpgw.enabled }}
       upstream rdpgw          { server rdpgw:443; }
       {{- end }}
@@ -104,6 +109,26 @@ data:
           proxy_set_header Host $host;
         }
         {{- end }}
+
+        # Real-time notifications WS (issue #62). The Go API handles
+        # this directly — Next.js can't proxy a WebSocket upgrade
+        # without a custom server. The endpoint authenticates via
+        # cookie OR `?token=<jwt>` so the browser's WS constructor
+        # (which can't set custom headers) still works.
+        location = /api/notifications/ws {
+          proxy_pass http://oklavier_api;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection $connection_upgrade;
+          proxy_set_header Host $host;
+          proxy_set_header Cookie $http_cookie;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          # Long idle for a chatty-but-quiet pub/sub stream.
+          proxy_read_timeout 3600s;
+          proxy_send_timeout 3600s;
+        }
 
         # Everything else (HTML pages, /api/* BFF routes, WebSocket upgrades
         # for the agent viewer) goes to Next.js. The Go API is NOT directly

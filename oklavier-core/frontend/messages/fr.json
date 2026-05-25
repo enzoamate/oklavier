@@ -606,6 +606,11 @@
     "es": "Español",
     "de": "Deutsch"
   },
+  "notifications": {
+    "session_ready": "Session prête",
+    "session_expiring": "Session expire dans {{minutes}} min",
+    "workspace_shared": "Workspace \"{{name}}\" partagé avec toi"
+  },
   "download": {
     "menu": "Télécharger Oklavier Desktop",
     "back": "Retour aux workspaces",

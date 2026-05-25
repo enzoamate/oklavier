@@ -23,6 +23,7 @@ import (
 	"oklavier-api/internal/middleware"
 	"oklavier-api/internal/models"
 	mtlsLib "oklavier-api/internal/mtls"
+	"oklavier-api/internal/notifications"
 	"oklavier-api/internal/webhooks"
 )
 
@@ -47,6 +48,10 @@ type SessionHandler struct {
 	Agent       *agent.Agent
 	RateLimiter *auth.RateLimiter
 	Cache       *cache.Cache
+	// Notifications is the real-time hub (issue #62). Optional —
+	// nil-checked at every call site so older test scaffolds that
+	// build a handler by hand stay green.
+	Notifications *notifications.Hub
 }
 
 // mintAndAdmitBearer generates an opaque random session bearer (32 bytes hex)
@@ -589,6 +594,20 @@ func (h *SessionHandler) RequestSession(c *fiber.Ctx) error {
 		"session_type":   "container",
 		"agent_id":       agentID,
 	})
+	// Real-time push (issue #62). Goes to every WS-connected tab
+	// the user has open — the dashboard pops a toast and the
+	// session card flashes "ready".
+	if h.Notifications != nil {
+		h.Notifications.Publish(authUserID, notifications.Event{
+			Type: "session.ready",
+			Data: map[string]any{
+				"session_id":     sessionID,
+				"workspace_id":   workspace.ID,
+				"workspace_name": workspace.FriendlyName,
+				"session_type":   "container",
+			},
+		})
+	}
 	return c.JSON(fiber.Map{
 		"session_id":    sessionID,
 		"status":        "running",

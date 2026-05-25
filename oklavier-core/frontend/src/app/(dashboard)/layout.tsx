@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { SplashScreen } from "@/components/splash-screen";
 import { ToastProvider } from "@/components/toast";
 import { AuthGuard } from "@/components/auth-guard";
+import { NotificationsProvider } from "@/components/notifications-provider";
 
 function getSection(path: string) {
   if (path.startsWith("/admin")) return "admin";
@@ -48,6 +49,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     <ToastProvider>
       <SplashScreen show={showSplash} />
       <AuthGuard>
+        <NotificationsProvider />
         {children}
       </AuthGuard>
     </ToastProvider>
