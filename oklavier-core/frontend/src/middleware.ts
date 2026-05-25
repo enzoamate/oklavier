@@ -11,6 +11,7 @@ const publicPaths = [
   "/api/auth/desktop/",       // explicit so future middleware reorderings can't accidentally gate it
   "/api/lang",
   "/api/branding",
+  "/api/desktop/update.json", // auto-update manifest, hit pre-login by the Tauri client
 ];
 
 const STATIC_EXT_RE = /\.(png|jpg|jpeg|gif|svg|ico|webp|avif|css|js|map|woff|woff2|ttf|otf|txt|xml)$/i;

@@ -84,6 +84,12 @@ const nextConfig: NextConfig = {
         source: "/proxy/ws/:path*",
         destination: `${oklavierApi}/proxy/ws/:path*`,
       },
+      {
+        // Auto-update manifest hit by the Tauri desktop client on boot.
+        // No auth, just the operator's pinned manifest proxied from Go.
+        source: "/api/desktop/:path*",
+        destination: `${oklavierApi}/api/desktop/:path*`,
+      },
     ];
   },
 };
