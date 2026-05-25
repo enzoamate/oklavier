@@ -9,7 +9,7 @@ on:
       target:
         description: "Target URL"
         required: true
-        default: "https://oklavier.k0be.io"
+        default: "https://oklavier.example.com"
 
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
       - name: ZAP Baseline Scan
         uses: zaproxy/action-baseline@v0.14.0
         with:
-          target: ${{ github.event.inputs.target || 'https://oklavier.k0be.io' }}
+          target: ${{ github.event.inputs.target || 'https://oklavier.example.com' }}
           # -m 5: max 5 minutes
           # -j: also run AJAX spider
           # Rules from .zap/rules.tsv silence known false-positives.

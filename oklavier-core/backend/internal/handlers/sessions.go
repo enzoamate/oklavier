@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -238,6 +239,74 @@ func (h *SessionHandler) RequestSession(c *fiber.Ctx) error {
 	log.Printf("CreateSession: isAdmin=%v", isAdmin)
 	if !isAdmin && authUserID != "" && !h.DB.UserCanAccessWorkspace(authUserID, req.ImageID) {
 		return c.Status(403).JSON(fiber.Map{"error_message": "You don't have access to this workspace"})
+	}
+
+	// TSE pool (issue #47, Phase 1.1). Allocate the least-loaded TSE
+	// host, lazily provision a Windows account for this user, and
+	// record the binding on the session row. The agent's WinRM-based
+	// account provisioning is stubbed in Phase 1.1 — the account row
+	// is the source of truth and the host is expected to honour it via
+	// pre-staged local users (Phase 1.WinRM converts this stub into a
+	// live `New-LocalUser` call).
+	if workspace.WorkspaceType == "tse_pool" {
+		var oklavierUsername string
+		_ = h.DB.QueryRow(`SELECT COALESCE(email, name, id) FROM "user" WHERE id = $1`, authUserID).Scan(&oklavierUsername)
+
+		host, ok, err := h.DB.AllocateTSEHost(workspace.ID)
+		if err != nil {
+			log.Printf("CreateSession: TSE allocator failed: %v", err)
+			return c.Status(500).JSON(fiber.Map{"error_message": "TSE allocator error"})
+		}
+		if !ok {
+			return c.Status(503).JSON(fiber.Map{
+				"error_message": "All TSE hosts are at capacity — try again in a moment",
+				"phase":         "tse_phase_1",
+			})
+		}
+		account, err := h.DB.EnsureWindowsAccount(authUserID, workspace.ID, oklavierUsername)
+		if err != nil {
+			log.Printf("CreateSession: EnsureWindowsAccount(%s, %s) failed: %v", authUserID, workspace.ID, err)
+			return c.Status(500).JSON(fiber.Map{"error_message": "Failed to provision Windows account"})
+		}
+
+		sessionID := uuid.New().String()
+		expiration := time.Now().Add(8 * time.Hour) // TSE sessions are workday-long.
+		dbSession := &models.WorkspaceSession{
+			ID:          sessionID,
+			UserID:      authUserID,
+			WorkspaceID: workspace.ID,
+			ContainerIP: host.VMAddress, // the .rdp `full address` is this.
+			Status:      "running",
+			AgentID:     host.AgentID,
+			SessionType: "tse_pool",
+			ExpiresAt:   &expiration,
+		}
+		if err := h.DB.CreateWorkspaceSession(dbSession); err != nil {
+			log.Printf("CreateSession: TSE record failed: %v", err)
+			return c.Status(500).JSON(fiber.Map{"error_message": "Failed to save TSE session"})
+		}
+		// Decrement-only allocator bookkeeping: bump current_sessions
+		// optimistically. The next heartbeat from the agent will
+		// reconcile the count from `qwinsta`, so a tiny over/under
+		// count between create and the next 5s tick is self-correcting.
+		_, _ = h.DB.Exec(`UPDATE tse_pool_host SET current_sessions = current_sessions + 1 WHERE id = $1`, host.ID)
+
+		h.DB.LogAudit(authUserID, "", "create", "session", sessionID,
+			fmt.Sprintf("tse_pool host=%s username=%s", host.VMAddress, account.ADUsername), c.IP())
+
+		return c.JSON(fiber.Map{
+			"session_id":     sessionID,
+			"workspace_id":   workspace.ID,
+			"workspace_name": workspace.FriendlyName,
+			"workspace_type": "tse_pool",
+			"host_address":   host.VMAddress,
+			"ad_username":    account.ADUsername,
+			// Password returned ONCE here so the desktop client can
+			// inject it via DPAPI at .rdp open time. Web flow never sees
+			// it — the browser-side viewer doesn't run TSE workspaces.
+			"ad_password": account.Password,
+			"expires_at":  expiration,
+		})
 	}
 
 	// Check quotas (server workspaces don't consume CPU/memory, only session count)
@@ -917,4 +986,231 @@ func (h *SessionHandler) ShadowSession(c *fiber.Ctx) error {
 		"agent_url":     agentPublicURL,
 		"session_token": sessionToken,
 	})
+}
+
+// GetSessionRDPFile returns a Windows-format .rdp file pre-configured to
+// connect the user's RDP client (mstsc, xfreerdp, Microsoft Remote Desktop)
+// to the workspace VM through the cluster's RD Gateway. The file contains
+// a short-lived JWT in gatewayaccesstoken that rdpgw validates against the
+// same Keycloak realm Oklavier uses for browser SSO.
+//
+// This is the entry point used by the native Oklavier Desktop client. The
+// browser viewer continues to use the Guacamole path; nothing in that flow
+// changes.
+//
+// Phase 1 — file generation stub. Three TODOs before production:
+//  1. Mint a real session-scoped JWT (1h TTL, audience = rdpgw, claims
+//     include the workspace UUID and the user's VM credentials so rdpgw
+//     can enforce host whitelisting).
+//  2. DPAPI-encrypt the VM password on the server side using the user's
+//     Windows session key. For Phase 1 we send it plain inside the file
+//     body; the client uses HTTPS so it's in-transit safe, but at-rest
+//     on the user's disk it's plain text. Acceptable for MVP only.
+//  3. Sign the .rdp file with our code-signing cert (an RDPSign step) so
+//     mstsc does not prompt about an unsigned launch.
+func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
+	sessionID := c.Params("sessionId")
+	if sessionID == "" {
+		return c.Status(400).JSON(fiber.Map{"error_message": "session id required"})
+	}
+
+	authUserID, _ := c.Locals("user_id").(string)
+	authRole, _ := c.Locals("user_role").(string)
+
+	session, err := h.DB.GetSession(sessionID)
+	if err != nil {
+		return c.Status(404).JSON(fiber.Map{"error_message": "Session not found"})
+	}
+	if authRole != "admin" && session.UserID != authUserID {
+		return c.Status(404).JSON(fiber.Map{"error_message": "Session not found"})
+	}
+	if session.Status != "running" {
+		return c.Status(409).JSON(fiber.Map{"error_message": "Session not running"})
+	}
+
+	// `full address` lookup depends on session type. For container/
+	// server workspaces the agent stores the pod IP in container_ip;
+	// for TSE pool sessions it's the Windows host's WinRM-reachable
+	// address — but the RDP port is still 3389 in both cases (3389 is
+	// the standard RD listener; WinRM lives on 5985/5986 separately).
+	vmHostPort := fmt.Sprintf("%s:%d", session.ContainerIP, 3389)
+
+	// TSE pool sessions: look up the Windows account so the .rdp can
+	// embed `username:s:<ad-user>`. Password stays out of the file —
+	// the desktop client injects it via DPAPI at open time (server
+	// returned it from session-create JSON).
+	tseUsername := ""
+	if session.SessionType == "tse_pool" {
+		// EnsureWindowsAccount is idempotent — returns the existing row
+		// for this (user, workspace) when present.
+		var oklavierUsername string
+		_ = h.DB.QueryRow(`SELECT COALESCE(email, name, id) FROM "user" WHERE id = $1`, authUserID).Scan(&oklavierUsername)
+		if acc, err := h.DB.EnsureWindowsAccount(authUserID, session.WorkspaceID, oklavierUsername); err == nil {
+			tseUsername = acc.ADUsername
+		} else {
+			log.Printf("GetSessionRDPFile: EnsureWindowsAccount for TSE session %s failed: %v", sessionID, err)
+		}
+	}
+
+	// Per-session gateway resolution (issue #57). See resolveGateway
+	// below for the decision logic. Extracted so it's unit-testable.
+	var gwInfo db.AgentGatewayInfo
+	if session.AgentID != "" {
+		if info, err := h.DB.GetAgentGatewayInfo(session.AgentID); err == nil {
+			gwInfo = info
+		} else {
+			log.Printf("GetSessionRDPFile: GetAgentGatewayInfo(%s) failed: %v — using legacy env", session.AgentID, err)
+		}
+	}
+	gatewayHost, gatewayToken, gatewayMode := resolveGateway(
+		gwInfo,
+		strings.TrimSpace(os.Getenv("OKLAVIER_RDPGW_HOST")),
+		authUserID, vmHostPort, c.IP(),
+	)
+
+	// TODO: per-workspace template config is the right long-term home for
+	// these. For now we honour env-level defaults so an operator can
+	// stand up the desktop path without per-workspace plumbing.
+	// Intentionally NOT embedding a password in the .rdp file on Phase 1.
+	// 'clear password:s:' leaks plain text on disk, and 'password 51:b:'
+	// requires DPAPI encryption with the *user's Windows session key* —
+	// which we can't compute server-side. mstsc prompts for the password
+	// on first connect; the user can tick "Remember me" so the OS stores
+	// it locally going forward. Switching to vTPM-VSC or smart-card auth
+	// eliminates this UX wart entirely.
+	vmUser := strings.TrimSpace(os.Getenv("OKLAVIER_DEFAULT_VM_USER"))
+	if vmUser == "" {
+		vmUser = "user"
+	}
+	// TSE sessions override the env default with the per-user AD/local
+	// account minted by EnsureWindowsAccount. The password is NOT
+	// embedded in the .rdp (DPAPI binding to the user's Windows session
+	// key isn't computable server-side) — the desktop client receives
+	// it from /api/sessions create JSON and injects it locally.
+	if tseUsername != "" {
+		vmUser = tseUsername
+	}
+
+	// Microsoft .rdp file format. Order matters loosely; mstsc parses
+	// line-by-line, "key:type:value" where type is 's' (string) or 'i'
+	// (int). \r\n line endings keep Windows happy.
+	var b strings.Builder
+	w := func(line string) { b.WriteString(line); b.WriteString("\r\n") }
+
+	w("screen mode id:i:2")
+	w("use multimon:i:1")
+	w("desktopwidth:i:1920")
+	w("desktopheight:i:1080")
+	w("session bpp:i:32")
+	w(fmt.Sprintf("full address:s:%s:%d", session.ContainerIP, 3389))
+	w("compression:i:1")
+	w("keyboardhook:i:2")
+	w("audiocapturemode:i:1")
+	w("videoplaybackmode:i:1")
+	w("connection type:i:7")
+	w("networkautodetect:i:1")
+	w("bandwidthautodetect:i:1")
+	w("displayconnectionbar:i:1")
+	w("enableworkspacereconnect:i:0")
+	w("disable wallpaper:i:0")
+	w("allow font smoothing:i:1")
+	w("allow desktop composition:i:1")
+	w("disable full window drag:i:0")
+	w("disable menu anims:i:0")
+	w("disable themes:i:0")
+	w("disable cursor setting:i:0")
+	w("bitmapcachepersistenable:i:1")
+	w(fmt.Sprintf("username:s:%s", vmUser))
+	// No password embedded — mstsc prompts on first connect (see note
+	// above the vmUser declaration). prompt for credentials must stay
+	// at the default '1' so the prompt actually shows.
+	w("authentication level:i:2")
+	w("prompt for credentials:i:1")
+	w("negotiate security layer:i:1")
+	w("remoteapplicationmode:i:0")
+	w("alternate shell:s:")
+	w("shell working directory:s:")
+	// --- Peripheral redirections (the whole point of this endpoint) ---
+	w("redirectsmartcards:i:1")
+	w("usbdevicestoredirect:s:*")
+	w("redirectprinters:i:1")
+	w("redirectcomports:i:1")
+	w("redirectdrives:i:0") // local drive mapping disabled by default
+	w("redirectclipboard:i:1")
+	w("redirectposdevices:i:0")
+	w("autoreconnection enabled:i:1")
+	// --- Gateway (only when rdpgw is configured) ---
+	if gatewayMode {
+		w(fmt.Sprintf("gatewayhostname:s:%s", gatewayHost))
+		w("gatewayusagemethod:i:1")       // 1 = always use the gateway
+		w("gatewaycredentialssource:i:5") // 5 = cookie-based (the JWT)
+		w("gatewayprofileusagemethod:i:1")
+		w(fmt.Sprintf("gatewayaccesstoken:s:%s", gatewayToken))
+	} else {
+		w("gatewayusagemethod:i:0") // 0 = never use gateway, connect direct to full address
+	}
+	w("promptcredentialonce:i:0")
+
+	// Audit trail — every .rdp fetch is recorded with the user, session,
+	// and gateway mode. Red-team / forensic teams use this to reconcile
+	// a tunnel back to who opened the desktop client (the .rdp body
+	// itself is never persisted, only the access record).
+	mode := "direct"
+	if gatewayMode {
+		mode = "gateway"
+	}
+	userEmail, _ := c.Locals("user_email").(string)
+	h.DB.LogAudit(
+		authUserID,
+		userEmail,
+		"rdp_fetched",
+		"workspace_session",
+		sessionID,
+		fmt.Sprintf("mode=%s host=%s", mode, vmHostPort),
+		c.IP(),
+	)
+
+	c.Set("Content-Type", "application/rdp")
+	c.Set("Content-Disposition",
+		fmt.Sprintf(`attachment; filename="oklavier-%s.rdp"`, sessionID))
+	return c.SendString(b.String())
+}
+
+// resolveGateway picks the (host, paa-token) pair to embed in the .rdp.
+//
+// Priority:
+//  1. Per-agent: when `info` carries a hostname AND a non-empty signing
+//     key, mint a PAA with that key and use the agent's hostname. This
+//     is the multi-region path — a stolen PAA from region A is rejected
+//     by region B's rdpgw (different key).
+//  2. Single-gateway legacy: process-wide rdpgwSecret + env hostname.
+//     When the env is unset GenerateRDPGatewayToken returns an error
+//     and we drop to direct-connect mode (no gateway lines in the .rdp).
+//
+// Returning the third value as `false` means the caller writes
+// `gatewayusagemethod:i:0` — direct connect, no gateway.
+//
+// Pure function — no DB, no env reads beyond what callers pre-resolve —
+// so the rules are exercised by jwt_resolve_gateway_test.go.
+func resolveGateway(
+	info db.AgentGatewayInfo,
+	envHost, userID, vmHostPort, clientIP string,
+) (host, token string, ok bool) {
+	if info.Hostname != "" && len(info.SigningKey) > 0 {
+		t, err := auth.GenerateRDPGatewayTokenWithSecret(userID, vmHostPort, clientIP, 0, info.SigningKey)
+		if err == nil {
+			return info.Hostname, t, true
+		}
+		log.Printf("resolveGateway: per-agent mint failed (%v) — falling back to env path", err)
+	}
+	t, err := auth.GenerateRDPGatewayToken(userID, vmHostPort, clientIP, 0)
+	if err != nil {
+		// No single-gateway secret configured either — caller emits a
+		// direct-connect .rdp.
+		return "", "", false
+	}
+	if envHost == "" {
+		envHost = "gateway.example.com"
+	}
+	return envHost, t, true
 }

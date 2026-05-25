@@ -1,0 +1,263 @@
+{{- if .Values.gateway.enabled }}
+#
+# Per-region public edge for the RD-Gateway tunnel (issue #56).
+#
+# Unlike the core's edge nginx — which fronts the API + frontend + the
+# central rdpgw on a SINGLE listener — this one is purpose-built: it
+# terminates TLS on the agent's regional hostname and proxies the MS-
+# TSGU traffic to the local rdpgw. No /api/, no Next.js, no user
+# dashboard. The agent's own /sessions endpoints stay on the agent's
+# existing LoadBalancer (port 80) — they're not routed via this gateway.
+#
+# Why a dedicated gateway and not piggy-back on the agent's existing
+# LB? Two reasons:
+#   1. mstsc.exe uses RPC_IN_DATA / RPC_OUT_DATA verbs. The agent's
+#      Fiber listener handles them but mixing tunnel traffic with the
+#      Guacamole WebSocket on the same port would force us to share a
+#      TLS cert lifecycle across both planes.
+#   2. The .rdp file carries `gatewayhostname:hostname.region.example`,
+#      a separate DNS name from the agent's own `agent-X.example` LB.
+#      Splitting the listeners lets each domain have its own cert,
+#      reissued by cert-manager independently.
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oklavier-agent-gateway
+  namespace: {{ include "oklavier-agent.namespace" . }}
+data:
+  nginx.conf: |
+    worker_processes auto;
+    error_log /dev/stderr warn;
+    events { worker_connections 1024; }
+
+    http {
+      log_format main '$remote_addr - $remote_user [$time_local] '
+                     '"$request_method $request_uri $server_protocol" '
+                     '$status $body_bytes_sent "$http_referer" '
+                     '"$http_user_agent" "$http_x_forwarded_for"';
+      access_log /dev/stdout main;
+
+      sendfile on;
+      tcp_nopush on;
+      tcp_nodelay on;
+      keepalive_timeout 65;
+      # MS-TSGU tunnels carry chunked PDUs; raise the body cap so a
+      # bulky clipboard or printer redirect isn't truncated at the edge.
+      client_max_body_size 200m;
+
+      map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      close;
+      }
+
+      upstream rdpgw { server oklavier-agent-rdpgw:443; }
+
+      {{- if .Values.gateway.tls.enabled }}
+      # Plain HTTP listener kept for HTTP-01 ACME challenge response.
+      # cert-manager publishes /.well-known/acme-challenge/... via a
+      # transient Ingress/Service when issuing — this nginx returns 444
+      # everywhere else to refuse any cleartext traffic that isn't the
+      # challenge.
+      server {
+        listen 80 default_server;
+        server_name _;
+        location /.well-known/acme-challenge/ { return 404; }
+        location / { return 444; }
+      }
+
+      server {
+        listen 443 ssl http2 default_server;
+        server_name {{ .Values.gateway.hostname | quote }};
+
+        ssl_certificate     /etc/tls/tls.crt;
+        ssl_certificate_key /etc/tls/tls.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_ciphers         HIGH:!aNULL:!MD5;
+        ssl_prefer_server_ciphers on;
+      {{- else }}
+      server {
+        # TLS-disabled mode: the caller (typically a cluster Ingress or
+        # an upstream LB terminating TLS) speaks plain HTTP to us.
+        listen 80 default_server;
+        server_name _;
+      {{- end }}
+
+        # MS-TSGU: long-lived bidirectional HTTP/1.1 tunnels with
+        # RPC_IN_DATA / RPC_OUT_DATA. Disable buffering so bytes flow
+        # both ways without batching at the edge.
+        location ^~ /remoteDesktopGateway/ {
+          proxy_pass http://rdpgw;
+          proxy_http_version 1.1;
+          proxy_buffering off;
+          proxy_request_buffering off;
+          proxy_read_timeout 86400s;
+          proxy_send_timeout 86400s;
+          # FreeRDP 3.x and modern Microsoft clients upgrade the RDGOUT
+          # connection to WebSocket for full-duplex framing. Without
+          # forwarding the Upgrade header rdpgw silently falls back to
+          # the legacy two-socket dance which then errors on every
+          # non-IE client with "Cannot read message".
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection $connection_upgrade;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ^~ /rpc/ {
+          proxy_pass http://rdpgw;
+          proxy_http_version 1.1;
+          proxy_buffering off;
+          proxy_request_buffering off;
+          proxy_read_timeout 86400s;
+          proxy_send_timeout 86400s;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+
+        location = /KdcProxy {
+          proxy_pass http://rdpgw;
+          proxy_set_header Host $host;
+        }
+
+        # Lock down everything else — this hostname is for the
+        # MS-TSGU tunnel only.
+        location / { return 444; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oklavier-agent-gateway
+  namespace: {{ include "oklavier-agent.namespace" . }}
+  labels:
+    app: oklavier-agent-gateway
+    {{- include "oklavier-agent.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.gateway.nginx.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: oklavier-agent-gateway
+  template:
+    metadata:
+      labels:
+        app: oklavier-agent-gateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        runAsNonRoot: true
+        runAsUser: 101
+        fsGroup: 101
+      containers:
+        - name: nginx
+          image: "{{ .Values.gateway.nginx.image.repository }}:{{ .Values.gateway.nginx.image.tag }}"
+          imagePullPolicy: {{ .Values.gateway.nginx.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - containerPort: 80
+              name: http
+              protocol: TCP
+            {{- if .Values.gateway.tls.enabled }}
+            - containerPort: 443
+              name: https
+              protocol: TCP
+            {{- end }}
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            {{- if .Values.gateway.tls.enabled }}
+            - name: tls
+              mountPath: /etc/tls
+              readOnly: true
+            {{- end }}
+            - name: cache
+              mountPath: /var/cache/nginx
+            - name: run
+              mountPath: /var/run
+          resources:
+            {{- toYaml .Values.gateway.nginx.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: {{ ternary 443 80 .Values.gateway.tls.enabled }}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: {{ ternary 443 80 .Values.gateway.tls.enabled }}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+      volumes:
+        - name: conf
+          configMap:
+            name: oklavier-agent-gateway
+        {{- if .Values.gateway.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.gateway.tls.secretName }}
+        {{- end }}
+        - name: cache
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oklavier-agent-gateway
+  namespace: {{ include "oklavier-agent.namespace" . }}
+  {{- with .Values.gateway.nginx.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.gateway.nginx.service.type | default "LoadBalancer" }}
+  {{- with .Values.gateway.nginx.service.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  selector:
+    app: oklavier-agent-gateway
+  ports:
+    - port: {{ .Values.gateway.nginx.service.port | default 443 }}
+      targetPort: {{ ternary 443 80 .Values.gateway.tls.enabled }}
+      protocol: TCP
+      name: {{ ternary "https" "http" .Values.gateway.tls.enabled }}
+    {{- if .Values.gateway.tls.enabled }}
+    # Plain HTTP kept open for the cert-manager HTTP-01 challenge.
+    # Closing it would lock us out of cert renewals once the cert expires.
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: http
+    {{- end }}
+{{- if and .Values.gateway.tls.enabled .Values.gateway.tls.certManager.enabled }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: oklavier-agent-gateway
+  namespace: {{ include "oklavier-agent.namespace" . }}
+spec:
+  secretName: {{ .Values.gateway.tls.secretName }}
+  dnsNames:
+    - {{ required "gateway.hostname is required when gateway.enabled" .Values.gateway.hostname | quote }}
+  issuerRef:
+    name: {{ required "gateway.tls.certManager.issuerRef.name is required" .Values.gateway.tls.certManager.issuerRef.name }}
+    kind: {{ .Values.gateway.tls.certManager.issuerRef.kind | default "ClusterIssuer" }}
+  {{- with .Values.gateway.tls.certManager.email }}
+  emailAddresses:
+    - {{ . | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}

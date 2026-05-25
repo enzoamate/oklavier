@@ -26,10 +26,12 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/requestid"
 	"github.com/gofiber/fiber/v2/utils"
+	"oklavier-agent/internal/enroll"
 	"oklavier-agent/internal/guacamole"
 	"oklavier-agent/internal/heartbeat"
 	mtlsLib "oklavier-agent/internal/mtls"
 	"oklavier-agent/internal/provisioner"
+	"oklavier-agent/internal/tse"
 )
 
 // coreHTTPClient is the singleton http.Client used for agent→core calls
@@ -345,6 +347,45 @@ func main() {
 	// Start heartbeat to control plane
 	hb := heartbeat.New(controlPlane, agentToken, agentName, region, namespace, publicURL, prov, guacManager)
 	go hb.Start()
+
+	// TSE multi-user pool driver (issue #47, Phase 1). Reads
+	// OKLAVIER_TSE_HOSTS (`<host_id>=<vm_address>,...`) and starts a
+	// 5-second heartbeat loop per host. Empty env = no TSE hosts on this
+	// agent (the loop never starts).
+	if drv := tse.New(controlPlane, agentToken, coreHTTPClient); drv != nil {
+		drv.Start()
+	}
+
+	// Multi-region gateway enrollment (issue #55). When
+	// OKLAVIER_GATEWAY_HOSTNAME is set, generate-or-load a per-agent
+	// 32-byte HMAC key and POST it to the core so it can mint region-
+	// scoped PAA tokens for our rdpgw. Empty hostname = legacy single-
+	// gateway mode (core falls back to OKLAVIER_RDPGW_SECRET env).
+	enrollCfg := enroll.FromEnv(coreHTTPClient)
+	go func() {
+		// Retry forever on transient failure; on permanent failure (e.g.
+		// invalid hostname) the next pod restart will re-attempt. We don't
+		// crash the agent because the session-create path falls back to the
+		// legacy single-gateway env vars.
+		backoff := 5 * time.Second
+		for {
+			e, err := enroll.Run(enrollCfg)
+			if err != nil {
+				log.Printf("[Enroll] failed: %v (retry in %s)", err, backoff)
+				time.Sleep(backoff)
+				if backoff < 5*time.Minute {
+					backoff *= 2
+				}
+				continue
+			}
+			if e == nil {
+				log.Printf("[Enroll] skipped (no OKLAVIER_GATEWAY_HOSTNAME — legacy single-gateway mode)")
+			} else {
+				log.Printf("[Enroll] registered gateway %s (lbip=%s) with core", e.Hostname, e.LBIP)
+			}
+			return
+		}
+	}()
 
 	// Recording retention sweeper. Removes /tmp/guac-recordings files older
 	// than RECORDING_RETENTION_DAYS (default 7). Recordings uploaded to S3

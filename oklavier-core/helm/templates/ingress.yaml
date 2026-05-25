@@ -1,4 +1,11 @@
 {{- if .Values.ingress.enabled }}
+#
+# When the chart-internal nginx (`gateway.enabled`) is on it owns the
+# routing: this Ingress just terminates TLS at the cluster edge and
+# forwards everything to it. When the gateway is disabled we fall back
+# to the old split between front and api so existing dev deployments
+# keep working unchanged.
+#
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -19,6 +26,15 @@ spec:
     - host: {{ .Values.ingress.host }}
       http:
         paths:
+          {{- if .Values.gateway.enabled }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: oklavier-gateway
+                port:
+                  number: {{ .Values.gateway.service.port | default 80 }}
+          {{- else }}
           - path: /
             pathType: Prefix
             backend:
@@ -33,4 +49,5 @@ spec:
                 name: oklavier-api
                 port:
                   number: 8080
+          {{- end }}
 {{- end }}

@@ -1,0 +1,256 @@
+name: Desktop app CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['desktop-v*']
+    paths:
+      - 'oklavier-desktop/**'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'oklavier-desktop/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+jobs:
+  # Cheap fast lane: every push runs this on Linux only. Catches typos in
+  # Rust + TypeScript before the more expensive Windows/macOS bundlers
+  # spin up.
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: oklavier-desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: tsc --noEmit
+        run: pnpm exec tsc --noEmit
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oklavier-desktop/src-tauri
+
+      # Linux deps for webkit (Tauri's webview). These are not needed on
+      # Windows / macOS bundlers — they have their own native webviews.
+      - name: apt deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+
+      - name: cargo check
+        working-directory: oklavier-desktop/src-tauri
+        run: cargo check --locked --all-targets
+
+      - name: cargo fmt --check
+        working-directory: oklavier-desktop/src-tauri
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        working-directory: oklavier-desktop/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  # Expensive lane: only on main / manual dispatch. Produces unsigned
+  # bundles for download from the workflow run artifacts. Code signing
+  # for Windows + Apple notarization comes in a follow-up workflow once
+  # we have the certificates in repo secrets.
+  bundle:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: msi,nsis
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundle: dmg,app
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bundle: deb,appimage
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: oklavier-desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oklavier-desktop/src-tauri
+          key: ${{ matrix.target }}
+
+      - name: apt deps (linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+
+      - name: tauri build (signed for updater)
+        run: pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
+        env:
+          # Signs each installer + emits the matching .sig file Tauri's
+          # auto-updater verifies against the public key baked into the
+          # binary (tauri.conf.json > plugins.updater.pubkey). The secret
+          # is the Ed25519 private key generated once with
+          # `tauri signer generate`. Empty in PR mode → unsigned dev
+          # bundles that the production updater would reject anyway.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oklavier-desktop-${{ matrix.target }}
+          path: |
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.dmg*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb*
+            oklavier-desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.app.tar.gz*
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Tag-driven release: when a tag `desktop-vX.Y.Z` is pushed, collect
+  # the signed installers from all three runners + the per-platform .sig
+  # files, build the Tauri updater manifest (latest.json), and publish
+  # everything as a GitHub Release that operators point their
+  # `desktop.manifestUrl` at.
+  release:
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: oklavier-desktop-*
+          merge-multiple: true
+
+      - name: Build Tauri updater manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#desktop-v}"
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          DOWNLOAD_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+          echo "== Files in dist =="
+          find dist -type f | sort
+
+          # Tauri 2 with `bundle.createUpdaterArtifacts: true` emits a
+          # .sig next to each updater-eligible installer. The bundle
+          # variant Tauri picks is platform-dependent (NSIS .exe on
+          # Windows, .app.tar.gz on macOS, .AppImage / .deb on Linux),
+          # so we pick the FIRST .sig we find per platform and link
+          # the installer file it sits next to.
+          pick() {
+            # $1: extension to filter the search to (e.g. exe, msi, dmg, deb, AppImage, app.tar.gz)
+            # Returns the path of the first matching installer that has a .sig sibling.
+            find dist -name "*.$1" -not -name "*.sig" | while read f; do
+              [ -f "${f}.sig" ] && echo "$f" && break
+            done
+          }
+
+          win=$(pick exe); [ -z "$win" ] && win=$(pick msi)
+          mac=$(pick "app.tar.gz"); [ -z "$mac" ] && mac=$(pick dmg)
+          lin=$(pick "AppImage.tar.gz"); [ -z "$lin" ] && lin=$(pick AppImage)
+          [ -z "$lin" ] && lin=$(pick deb)
+
+          for v in win mac lin; do
+            eval "f=\$$v"
+            if [ -z "$f" ]; then
+              echo "::error::no signed installer found for $v"
+              exit 1
+            fi
+            echo "$v -> $f (sig: $(stat -c%s "$f.sig") bytes)"
+          done
+
+          # Tauri's .sig file is plain text (one-line minisign block)
+          win_sig=$(cat "${win}.sig")
+          mac_sig=$(cat "${mac}.sig")
+          lin_sig=$(cat "${lin}.sig")
+
+          # Use jq to handle the JSON quoting safely (sigs contain
+          # base64 + newlines that would break heredoc interpolation).
+          jq -n \
+            --arg version "$VERSION" \
+            --arg pub_date "$NOW" \
+            --arg win_url "${DOWNLOAD_BASE}/$(basename "$win")" \
+            --arg win_sig "$win_sig" \
+            --arg mac_url "${DOWNLOAD_BASE}/$(basename "$mac")" \
+            --arg mac_sig "$mac_sig" \
+            --arg lin_url "${DOWNLOAD_BASE}/$(basename "$lin")" \
+            --arg lin_sig "$lin_sig" \
+            '{version: $version, notes: "See the GitHub release notes.", pub_date: $pub_date, platforms: {
+              "windows-x86_64": {signature: $win_sig, url: $win_url},
+              "darwin-aarch64": {signature: $mac_sig, url: $mac_url},
+              "linux-x86_64":   {signature: $lin_sig, url: $lin_url}
+            }}' > latest.json
+
+          echo "== latest.json =="
+          cat latest.json
+          echo "tag=$TAG" >>"$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.manifest.outputs.tag }}
+          name: ${{ steps.manifest.outputs.tag }}
+          files: |
+            dist/**/*.msi
+            dist/**/*.exe
+            dist/**/*.dmg
+            dist/**/*.AppImage
+            dist/**/*.deb
+            dist/**/*.app.tar.gz
+            latest.json
+          draft: false
+          prerelease: false
+          generate_release_notes: true

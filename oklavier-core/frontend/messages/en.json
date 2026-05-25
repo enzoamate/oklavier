@@ -51,7 +51,14 @@
     "invalid_credentials": "Invalid credentials",
     "server_error": "Server connection error",
     "logout": "Logout",
-    "administrator": "Administrator"
+    "administrator": "Administrator",
+    "cancel": "Cancel",
+    "redirecting": "Redirecting...",
+    "desktop_title": "Connect Oklavier Desktop",
+    "desktop_body": "The Oklavier Desktop app needs access to your workspaces.",
+    "desktop_allow": "Authorize",
+    "desktop_redirecting": "Redirecting to the app...",
+    "desktop_bad_params": "Invalid authorization link. Restart sign-in from the Desktop app."
   },
   "workspace": {
     "title": "Workspaces",
@@ -152,7 +159,14 @@
     "access_management": "Access Management",
     "customization": "Customization",
     "debug": "Debug",
-    "logs": "Logs",
+    "logs": {
+      "title": "Logs",
+      "subtitle": "{{count}} entries",
+      "all_sources": "All sources",
+      "live": "Live",
+      "paused": "Paused",
+      "no_logs": "No logs available"
+    },
     "workspaces": {
       "title": "Workspaces",
       "subtitle": "{{count}} image(s) configured",
@@ -347,7 +361,7 @@
       "control_plane": "Control plane URL",
       "control_plane_desc": "URL the agent will use to communicate",
       "public_url": "Agent URL",
-      "public_url_desc": "e.g. https://agent.example.com \u2014 Leave empty if same cluster",
+      "public_url_desc": "e.g. https://agent.example.com — Leave empty if same cluster",
       "generate_token": "Generate token",
       "connected": "Connected",
       "pending": "Pending",
@@ -365,6 +379,17 @@
       "never": "Never",
       "deleted": "Agent deleted",
       "created": "Agent registered"
+    },
+    "regions": {
+      "title": "Regions & gateways",
+      "subtitle": "Regional RD gateways declared by agents",
+      "empty": "No agent registered yet",
+      "agents": "agent(s)",
+      "enrolled": "enrolled",
+      "pending": "pending",
+      "gateway_hostnames": "Gateway hostnames",
+      "agents_in_region": "Agents in this region",
+      "not_enrolled": "Not enrolled"
     },
     "clusters": {
       "title": "Kubernetes Clusters",
@@ -387,14 +412,6 @@
       "created": "Cluster added",
       "updated": "Cluster updated",
       "confirm_delete": "Delete this cluster?"
-    },
-    "logs": {
-      "title": "Logs",
-      "subtitle": "{{count}} entries",
-      "all_sources": "All sources",
-      "live": "Live",
-      "paused": "Paused",
-      "no_logs": "No logs available"
     },
     "audit": {
       "title": "Audit Log",
@@ -540,5 +557,14 @@
     "en": "English",
     "es": "Español",
     "de": "Deutsch"
+  },
+  "download": {
+    "menu": "Download Oklavier Desktop",
+    "back": "Back to workspaces",
+    "title": "Oklavier Desktop",
+    "subtitle": "The native client unlocks smart card, USB device, and multi-monitor redirection — features the browser cannot deliver.",
+    "button_primary": "Download for",
+    "compare_title": "Why install the desktop client?",
+    "legal": "The client is open-source (Apache 2.0). Verify the signature before installing in a production environment."
   }
 }

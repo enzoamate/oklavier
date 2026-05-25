@@ -11,6 +11,85 @@ agent:
   jwtSecret: ""    # Same as core JWT_SECRET — for session token verification
   valkeyURL: "oklavier-valkey.oklavier.svc.cluster.local:6379"
   guacdAddress: "guacd:4822"
+  # Multi-region gateway (issue #55). When `gateway.enabled` is true,
+  # the agent reads the shared HMAC key from the Helm-managed Secret
+  # and registers `gatewayHostname` + the key with the core on boot.
+  # Sessions on this agent then get PAAs signed with this specific key
+  # and tunnel through the in-cluster rdpgw. Leave gateway.enabled=false
+  # to keep the legacy single-gateway model (core uses OKLAVIER_RDPGW_*
+  # env vars).
+  gatewayHostname: ""
+  gatewayLoadbalancerIP: ""
+  # TSE multi-user pool driver (issue #47, Phase 1). Comma-separated
+  # `<host_id>=<vm_address>` pairs the agent monitors. host_id is the
+  # UUID emitted by POST /api/admin/tse/hosts/register; vm_address is
+  # the WinRM-reachable address of the Windows Server TSE host
+  # (typically `<host>:5985` or `<host>:5986`). Empty = no TSE hosts
+  # on this agent.
+  tseHosts: ""
+
+# Per-region RD Gateway stack (issue #56). When enabled, deploys:
+#   - oklavier-agent-gateway-key (Secret): random 32-char HMAC key
+#     shared between this agent's enroll client and the local rdpgw.
+#   - rdpgw (Deployment + ClusterIP Service): PAA-verifying gateway,
+#     based on the oklavier fork of bolkedebruin/rdpgw.
+#   - oklavier-agent-gateway (Deployment + LoadBalancer Service):
+#     nginx that fronts rdpgw on the public hostname, optionally with
+#     a cert-manager-issued TLS cert.
+gateway:
+  enabled: false
+  # Public hostname for the regional gateway. Must match agent.gatewayHostname.
+  # Embedded into PAA-bearing .rdp files as `gatewayhostname`.
+  hostname: ""
+  rdpgw:
+    replicas: 1
+    image:
+      repository: ghcr.io/enzoamate/oklavier-rdpgw
+      tag: "preview-1"
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+  nginx:
+    replicas: 1
+    image:
+      repository: nginx
+      tag: "1.27-alpine"
+      pullPolicy: IfNotPresent
+    service:
+      type: LoadBalancer
+      port: 443
+      annotations: {}
+      # Pin the LB IP so the cert-manager HTTP-01 challenge keeps
+      # working across helm upgrades (DNS already points at this IP).
+      loadBalancerIP: ""
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+  # cert-manager Certificate for the gateway hostname. Disable to BYO
+  # cert (mount your own kubernetes.io/tls Secret named `tlsSecretName`).
+  tls:
+    enabled: true
+    secretName: oklavier-agent-gateway-tls
+    certManager:
+      enabled: true
+      # Name of a pre-existing (Cluster)Issuer. Most folks use a
+      # ClusterIssuer like `letsencrypt-prod` provisioned by Argo / a
+      # platform team; set `issuerKind: Issuer` to use a namespaced one.
+      issuerRef:
+        name: letsencrypt-prod
+        kind: ClusterIssuer
+      # Email is logged into the LE account on first issuance — only
+      # needed if your Issuer was set up to require it per-Certificate.
+      email: ""
 
 # Opt-in mutual TLS for agent ↔ core. When enabled, the secret must contain
 # tls.crt + tls.key + ca.crt (typical cert-manager Certificate output).

@@ -93,6 +93,13 @@ func main() {
 	// Init
 	auth.SetJWTSecret(jwtSecret)
 
+	// RD Gateway HMAC secret for the native desktop client path. Optional
+	// — only required when rdpgw is deployed. If unset, the .rdp endpoint
+	// returns 503 instead of minting a forge-prone empty token.
+	if rdpgwSecret := os.Getenv("OKLAVIER_RDPGW_SECRET"); rdpgwSecret != "" {
+		auth.SetRDPGatewaySecret(rdpgwSecret)
+	}
+
 	database, err := db.New(dbHost, dbPort, dbUser, dbPass, dbName)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
@@ -322,6 +329,61 @@ func main() {
 			ALTER TABLE workspace_session ADD COLUMN IF NOT EXISTS session_type TEXT DEFAULT 'container';
 			ALTER TABLE agent ADD COLUMN IF NOT EXISTS version TEXT DEFAULT '';
 		EXCEPTION WHEN others THEN NULL; END $$`,
+		// Multi-region gateway (issue #54, see docs/design/multi-region-gateway.md §4).
+		// gateway_signing_key_enc is base64-AES-GCM-encrypted-of-base64-of-raw-32B-key,
+		// reusing the existing internal/crypto helper that stores `enc:<...>` strings —
+		// matches how server_password etc. are encrypted on the workspace table.
+		`DO $$ BEGIN
+			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_hostname TEXT DEFAULT '';
+			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_signing_key_enc TEXT DEFAULT '';
+			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_loadbalancer_ip TEXT DEFAULT '';
+			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_state TEXT NOT NULL DEFAULT 'pending';
+		EXCEPTION WHEN others THEN NULL; END $$`,
+		// TSE multi-user (issue #46, see docs/design/tse-multi-user.md §4).
+		// Phase 0: schema only — API parses workspace_type='tse_pool' and
+		// hands out 503 on session create until the agent driver lands in
+		// Phase 1. tse_publish_mode defaults to 'desktop' which makes the
+		// future RemoteApp mode a non-migration when we ship it.
+		`DO $$ BEGIN
+			ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tse_max_sessions_per_host INT DEFAULT 15;
+			ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tse_publish_mode TEXT DEFAULT 'desktop';
+			ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tse_remoteapp_path TEXT DEFAULT '';
+			ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tse_ad_domain TEXT DEFAULT '';
+			ALTER TABLE workspace_session ADD COLUMN IF NOT EXISTS tse_host_id TEXT DEFAULT '';
+			ALTER TABLE workspace_session ADD COLUMN IF NOT EXISTS windows_logon_status TEXT DEFAULT 'starting';
+		EXCEPTION WHEN others THEN NULL; END $$`,
+		// `tse_pool_host` carries the pool members. agent_id is TEXT (not
+		// FK) to dodge ordering issues if a host is rehearsed under a
+		// different agent during cluster moves; we enforce referential
+		// integrity at the application layer instead.
+		`CREATE TABLE IF NOT EXISTS tse_pool_host (
+			id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+			workspace_id TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+			vm_address TEXT NOT NULL,
+			current_sessions INT NOT NULL DEFAULT 0,
+			max_sessions INT NOT NULL DEFAULT 15,
+			state TEXT NOT NULL DEFAULT 'ready',
+			last_heartbeat_at TIMESTAMP WITH TIME ZONE,
+			agent_id TEXT DEFAULT '',
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_tse_pool_host_workspace ON tse_pool_host(workspace_id, state)`,
+		// `windows_account` holds the per-Oklavier-user Windows credential
+		// pushed to the TSE host by the agent's Phase 1 New-LocalUser
+		// flow. The password is encrypted at rest with DB_ENCRYPTION_KEY
+		// (AES-GCM, same helper as server_password) — stored as TEXT
+		// rather than BYTEA so a future ALTER COLUMN to switch to a KMS
+		// reference doesn't churn the storage shape.
+		`CREATE TABLE IF NOT EXISTS windows_account (
+			id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+			oklavier_user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+			tse_workspace_id TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+			ad_username TEXT NOT NULL,
+			password_encrypted TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+			disabled_at TIMESTAMP WITH TIME ZONE,
+			UNIQUE (oklavier_user_id, tse_workspace_id)
+		)`,
 		// JWT auth: refresh token table
 		`CREATE TABLE IF NOT EXISTS refresh_token (
 			jti TEXT PRIMARY KEY,
@@ -439,6 +501,19 @@ func main() {
 	app := fiber.New(fiber.Config{
 		AppName:   "Oklavier API",
 		BodyLimit: 10 * 1024 * 1024, // 10MB max request body
+		// Trust the chart's edge nginx + the Next.js BFF so c.IP() returns
+		// the real WAN client IP (resolved from X-Forwarded-For) instead of
+		// the pod IP. The PAA-token mint embeds this IP and rdpgw verifies
+		// it on tunnel open. Restrict the CIDR set to your cluster's pod
+		// network in prod (kubeadm = 10.0.0.0/8, Antrea/Calico = 172.16/12,
+		// kind = 10.244/16); a wider range opens spoofing.
+		EnableTrustedProxyCheck: true,
+		TrustedProxies: []string{
+			"10.0.0.0/8",
+			"172.16.0.0/12",
+			"192.168.0.0/16",
+		},
+		ProxyHeader: "X-Forwarded-For",
 	})
 
 	// Structured JSON logs with request_id (correlated to handler logs by Locals).
@@ -582,6 +657,17 @@ func main() {
 	api.Post("/auth/refresh", authHandlers.Refresh)
 	api.Post("/auth/forgot-password", authHandlers.ForgotPassword)
 	api.Post("/auth/reset-password", authHandlers.ResetPassword)
+
+	// Desktop OAuth broker: the token + refresh endpoints MUST live on the
+	// public `api` group (not `authenticated`). The Tauri client calls them
+	// with the authorization code as the proof — there's no cookie / Bearer
+	// to satisfy AuthRequired with.
+	api.Post("/auth/desktop/token", sessionHandler.IssueDesktopTokens)
+	api.Post("/auth/desktop/refresh", sessionHandler.RefreshDesktopTokens)
+	// Desktop auto-update manifest — public so unauth'd clients can poll
+	// for new versions on startup. Proxies the operator's pinned
+	// Tauri-format JSON (signed Ed25519 per platform).
+	api.Get("/desktop/update.json", handlers.GetDesktopUpdateManifest)
 
 	// OIDC handler
 	oidcHandler := &handlers.OIDCHandler{DB: database, SecureCookie: secureCookie, FrontendURL: frontendURL}
@@ -870,6 +956,25 @@ func main() {
 	// browser only sees the PNG bytes after an ownership check on the cookie.
 	authenticated.Get("/sessions/:sessionId/screenshot", sessionHandler.GetSessionScreenshot)
 
+	// .rdp file generation for the native Oklavier Desktop client. The
+	// returned file embeds an rdpgw access token + smart card / USB
+	// redirection flags. The browser viewer (guacd) does NOT use this.
+	authenticated.Get("/sessions/:sessionId/rdp", sessionHandler.GetSessionRDPFile)
+
+	// TSE multi-user (issue #46) — Phase 0: read-only capacity snapshot
+	// for tse_pool workspaces. Returns zeros until Phase 1 ships the
+	// agent driver that registers hosts.
+	authenticated.Get("/workspaces/:id/tse/capacity", sessionHandler.GetTSECapacity)
+
+	// Desktop OAuth broker — Oklavier-as-the-OAuth-provider for the
+	// native desktop client. The authorize endpoint requires the
+	// browser cookie (authenticated chain); the token endpoint is
+	// called by the desktop binary with the code + PKCE verifier and
+	// runs on the public chain (no cookie needed, code is the proof).
+	authenticated.Get("/auth/desktop/authorize", sessionHandler.AuthorizeDesktopClient)
+	// (token + refresh are registered on the public `api` group above —
+	// they bypass AuthRequired because the code IS the auth.)
+
 	// Workspace favorites
 	authenticated.Post("/favorites", func(c *fiber.Ctx) error {
 		userID := c.Locals("user_id").(string)
@@ -1135,6 +1240,14 @@ func main() {
 	// Agent management
 	agentHandler := &handlers.AgentHandler{DB: database}
 	agentAPI.Post("/heartbeat", agentHandler.Heartbeat)
+	// TSE multi-user pool heartbeat (issue #47, Phase 1). One call per
+	// TSE host the agent monitors, every ~5s.
+	agentAPI.Post("/tse/heartbeat", agentHandler.TSEHeartbeat)
+	// Multi-region gateway enrollment (issue #55).
+	// Agent calls this once at install + each time its gateway-signing-key
+	// rotates. Idempotent. SetAgentGatewayConfig encrypts the key with
+	// the cluster encryption key before storing.
+	agentAPI.Post("/enroll", agentHandler.EnrollGateway)
 	agentAPI.Post("/destroy-session", func(c *fiber.Ctx) error {
 		var req struct {
 			SessionID string `json:"session_id"`
@@ -1232,6 +1345,13 @@ func main() {
 	admin.Post("/agents/delete", agentHandler.DeleteAgent)
 	admin.Post("/agents/deploy-manifest", agentHandler.GetDeployManifest)
 	admin.Post("/agents/deploy", agentHandler.DeployAgent)
+
+	// TSE multi-user pool admin (issue #47, Phase 1). Register/list/drain
+	// Windows TSE hosts. Capacity reads stay on the user-facing path —
+	// see `authenticated.Get("/workspaces/:id/tse/capacity", ...)`.
+	admin.Post("/tse/hosts/register", adminHandler.RegisterTSEHost)
+	admin.Get("/tse/hosts", adminHandler.ListTSEHosts)
+	admin.Post("/tse/hosts/state", adminHandler.SetTSEHostState)
 
 	// Registry
 	admin.Get("/registry", func(c *fiber.Ctx) error {

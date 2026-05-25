@@ -115,6 +115,95 @@ func ValidateRefreshToken(tokenString string) (*RefreshClaims, error) {
 	return claims, nil
 }
 
+// --- RD Gateway tokens (for the native Oklavier Desktop client) ---
+
+// rdpgwSecret is a separate signing key, distinct from jwtSecret. Both
+// the Oklavier API (the minter) and the rdpgw deployment (the verifier)
+// must share it via the OKLAVIER_RDPGW_SECRET env var / Helm secret.
+// Keeping it separate from jwtSecret lets us rotate the gateway key
+// without invalidating user access tokens, and vice versa.
+var rdpgwSecret []byte
+
+// SetRDPGatewaySecret seeds the gateway-token HMAC key. Called by the
+// API at startup. If unset, GenerateRDPGatewayToken returns an explicit
+// error rather than minting an empty / forge-prone token.
+func SetRDPGatewaySecret(secret string) {
+	rdpgwSecret = []byte(secret)
+}
+
+// RDPGatewayClaims is the PAA-token payload rdpgw validates in
+// CheckPAACookie. Field names + audience + issuer are fixed by the
+// upstream code — do NOT rename them.
+//
+// rdpgw also checks `clientIp` against the TCP source when its
+// `Security.VerifyClientIp` is true; we leave it empty and disable that
+// check on the gateway side since we cannot predict the user's WAN IP
+// at token-mint time (they may NAT, switch network, etc.).
+type RDPGatewayClaims struct {
+	RemoteServer string `json:"remoteServer"`
+	ClientIP     string `json:"clientIp"`
+	jwt.RegisteredClaims
+}
+
+// GenerateRDPGatewayTokenWithSecret mints a short-lived PAA token
+// authorising a single connection from `userID` to `vmHost`, signing
+// it with the caller-supplied `signingKey`. The format is the exact
+// shape `bolkedebruin/rdpgw` expects: HS256, iss=rdpgw, aud=rdpgw-paa.
+//
+// Multi-region deployments mint with a PER-AGENT signing key so a
+// stolen PAA from region A is rejected by region B's rdpgw. The legacy
+// `GenerateRDPGatewayToken` calls into this with the process-wide
+// `rdpgwSecret` for single-region installs.
+//
+// `clientIP` is the public IP of the user (typically `c.IP()` on the
+// Fiber side, resolved against the API's TrustedProxies list so a
+// forwarded address from the edge nginx wins over the pod IP). When
+// non-empty, rdpgw's `Security.VerifyClientIp: true` rejects any
+// tunnel attempt that doesn't originate from the same IP within the
+// TTL — turning a stolen .rdp file into a paperweight unless the
+// attacker also shares the user's NAT egress.
+//
+// Default TTL is 5 minutes — matches upstream's GeneratePAAToken; the
+// token only needs to live long enough for the RDP client to read the
+// .rdp file and complete the gateway handshake. Re-mint on every
+// `/sessions/:id/rdp` request.
+func GenerateRDPGatewayTokenWithSecret(
+	userID, vmHost, clientIP string,
+	ttl time.Duration,
+	signingKey []byte,
+) (string, error) {
+	if len(signingKey) == 0 {
+		return "", fmt.Errorf("rdpgw secret not configured")
+	}
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	now := time.Now()
+	claims := RDPGatewayClaims{
+		RemoteServer: vmHost,
+		ClientIP:     clientIP,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.New().String(),
+			Issuer:    "rdpgw",
+			Audience:  jwt.ClaimStrings{"rdpgw-paa"},
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			Subject:   userID,
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString(signingKey)
+}
+
+// GenerateRDPGatewayToken is the single-region convenience that signs
+// with the process-wide `rdpgwSecret` set at boot via SetRDPGatewaySecret.
+// Multi-region deployments call GenerateRDPGatewayTokenWithSecret
+// directly with the per-agent key.
+func GenerateRDPGatewayToken(userID, vmHost, clientIP string, ttl time.Duration) (string, error) {
+	return GenerateRDPGatewayTokenWithSecret(userID, vmHost, clientIP, ttl, rdpgwSecret)
+}
+
 // --- Utility functions ---
 
 // GenerateRandomToken returns 32 cryptographically-random bytes hex-encoded.

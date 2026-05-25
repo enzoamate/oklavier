@@ -35,6 +35,18 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- if .Values.gateway.enabled }}
+        # Multi-region gateway signing key, shared with the in-cluster
+        # rdpgw deployment via the same Secret. The agent reads it at
+        # boot and re-enrolls with the core.
+        - name: gateway-key
+          secret:
+            secretName: oklavier-agent-gateway-key
+            defaultMode: 0400
+            items:
+              - key: key
+                path: gateway-signing.key
+        {{- end }}
         {{- if .Values.mtls.enabled }}
         - name: mtls
           secret:
@@ -52,6 +64,11 @@ spec:
           volumeMounts:
             - name: recordings
               mountPath: /tmp/guac-recordings
+            {{- if .Values.gateway.enabled }}
+            - name: gateway-key
+              mountPath: /var/lib/oklavier-agent
+              readOnly: true
+            {{- end }}
             {{- if .Values.mtls.enabled }}
             - name: mtls
               mountPath: /mtls
@@ -91,6 +108,14 @@ spec:
               value: {{ .Values.agent.guacdAddress | default "guacd:4822" | quote }}
             - name: VALKEY_URL
               value: {{ .Values.agent.valkeyURL | default "oklavier-valkey.oklavier.svc.cluster.local:6379" | quote }}
+            - name: OKLAVIER_GATEWAY_HOSTNAME
+              value: {{ .Values.agent.gatewayHostname | default "" | quote }}
+            - name: OKLAVIER_GATEWAY_LOADBALANCER_IP
+              value: {{ .Values.agent.gatewayLoadbalancerIP | default "" | quote }}
+            - name: OKLAVIER_GATEWAY_KEY_PATH
+              value: "/var/lib/oklavier-agent/gateway-signing.key"
+            - name: OKLAVIER_TSE_HOSTS
+              value: {{ .Values.agent.tseHosts | default "" | quote }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           livenessProbe:

@@ -3,6 +3,83 @@
 global:
   namespace: oklavier
 
+# NetworkPolicy bundle — default-deny ingress for every pod + scoped
+# allow-list per role. Requires a CNI that enforces NetworkPolicy
+# (Antrea, Calico, Cilium). Default cloud kubenet ignores them silently
+# so leave this off for managed-vanilla GKE-Autopilot / EKS-VPC-CNI.
+networkPolicy:
+  enabled: true
+
+# Edge nginx (oklavier-gateway) — single in-cluster entry that routes
+# /remoteDesktopGateway/, /rpc/, /KdcProxy to rdpgw and everything else
+# to the Next.js front / Go API. We run our own because Node.js rejects
+# the custom HTTP verbs (RPC_IN_DATA / RPC_OUT_DATA) used by MS-TSGU,
+# so Next.js rewrites cannot proxy the rdpgw tunnel.
+gateway:
+  enabled: true
+  replicas: 1
+  image:
+    repository: nginx
+    tag: "1.27-alpine"
+    pullPolicy: IfNotPresent
+  service:
+    # ClusterIP keeps the cluster's existing Ingress as the public edge
+    # (it now forwards everything to oklavier-gateway). Set to
+    # LoadBalancer to expose this directly without an Ingress.
+    type: ClusterIP
+    port: 80
+    annotations: {}
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+# RD Gateway (bolkedebruin/rdpgw) — terminates the MS-TSGU tunnel from
+# the user's RDP client (mstsc.exe, xfreerdp) and bridges to the
+# Windows VM on port 3389. Public traffic reaches it via oklavier-gateway
+# (the chart's edge nginx). When disabled, Oklavier emits .rdp files
+# with `gatewayusagemethod:i:0` (direct connect) instead.
+rdpgw:
+  enabled: false
+  replicas: 1
+  image:
+    # Oklavier fork of bolkedebruin/rdpgw — patches `tunnelOwnerMatches`
+    # so clients that don't share the HTTP session cookie between their
+    # RDGOUT and RDGIN halves (xfreerdp 2.x/3.x, etc.) can still complete
+    # the gateway handshake. Source: /tmp/oklavier-rdpgw on this repo's
+    # build host; see docker/Dockerfile.
+    repository: ghcr.io/enzoamate/oklavier-rdpgw
+    tag: "preview-1"
+    pullPolicy: IfNotPresent
+  # Public hostname clients connect to (embedded in the .rdp as
+  # `gatewayhostname`). Same as `ingress.host` in single-domain
+  # deployments — the edge nginx routes /remoteDesktopGateway/* here.
+  gatewayAddress: "gateway.example.com"
+
+# Desktop client auto-update channel for this Oklavier deployment.
+# Empty `manifestUrl` disables auto-update (the desktop client treats
+# /api/desktop/update.json's 404 as "no update available"). When set,
+# the Go API proxies this URL on every client startup poll. Pin to a
+# tagged release in your fork to keep your fleet on a known-good
+# version; rotate via `helm upgrade --set desktop.manifestUrl=…`.
+# Auto-update prompts the user, downloads the signed installer, and
+# replaces the running binary. Signature verification uses the
+# Ed25519 public key baked into the desktop client at build time;
+# a compromised operator API cannot push an arbitrary executable.
+desktop:
+  # e.g. "https://github.com/enzoamate/oklavier/releases/download/desktop-v0.2.0/latest.json"
+  manifestUrl: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
 # Frontend (Next.js) - pure UI + proxy, no DB access
 front:
   image:
