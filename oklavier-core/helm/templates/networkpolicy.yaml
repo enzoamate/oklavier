@@ -114,7 +114,16 @@ spec:
         - port: 5432
           protocol: TCP
 ---
-# Valkey: API only (cache + rate limiter).
+# Valkey: API (same-ns) + agent (cross-ns). The agent uses valkey
+# as its session-state store; without this cross-ns allow the agent
+# pod silently times out connecting to the cache and crash-loops on
+# fresh schedules. NetworkPolicy doesn't kill established flows in
+# most CNIs, so the symptom only surfaces when a new pod tries to
+# dial — typically after a helm upgrade or node drain.
+#
+# Lock-down note: `kubernetes.io/metadata.name=<ns>` is set
+# automatically by the Kubernetes apiserver from 1.22+; we rely on
+# that rather than asking operators to label the namespace.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -130,6 +139,16 @@ spec:
         - podSelector:
             matchLabels:
               app: oklavier-api
+        - namespaceSelector:
+            matchLabels:
+              # Pinned to the agent chart's default namespace. Operators
+              # who deploy the agent in a custom namespace must override
+              # this via `agentNamespace` to keep the cross-ns allow in
+              # sync — without it the agent silently fails to reach valkey.
+              kubernetes.io/metadata.name: {{ .Values.agentNamespace | default "oklavier-agent" | quote }}
+          podSelector:
+            matchLabels:
+              app: oklavier-agent
       ports:
         - port: 6379
           protocol: TCP
