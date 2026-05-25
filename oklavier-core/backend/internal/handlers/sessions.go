@@ -241,6 +241,18 @@ func (h *SessionHandler) RequestSession(c *fiber.Ctx) error {
 		return c.Status(403).JSON(fiber.Map{"error_message": "You don't have access to this workspace"})
 	}
 
+	// TSE pool: Phase 0 — schema and parsing are in, but the agent
+	// driver that drains heartbeats and provisions Windows accounts
+	// doesn't ship until Phase 1. Refuse session create so an admin
+	// who creates a tse_pool workspace ahead of time sees an explicit
+	// "feature not enabled" message rather than a confusing 500.
+	if workspace.WorkspaceType == "tse_pool" {
+		return c.Status(503).JSON(fiber.Map{
+			"error_message": "TSE pool sessions are not available yet (Phase 1 work in progress — see docs/design/tse-multi-user.md)",
+			"phase":         "tse_phase_0",
+		})
+	}
+
 	// Check quotas (server workspaces don't consume CPU/memory, only session count)
 	if workspace.WorkspaceType == "server" {
 		if err := h.checkQuotas(authUserID, 0, 0); err != nil {

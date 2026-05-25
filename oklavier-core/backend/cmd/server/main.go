@@ -339,6 +339,51 @@ func main() {
 			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_loadbalancer_ip TEXT DEFAULT '';
 			ALTER TABLE agent ADD COLUMN IF NOT EXISTS gateway_state TEXT NOT NULL DEFAULT 'pending';
 		EXCEPTION WHEN others THEN NULL; END $$`,
+		// TSE multi-user (issue #46, see docs/design/tse-multi-user.md §4).
+		// Phase 0: schema only — API parses workspace_type='tse_pool' and
+		// hands out 503 on session create until the agent driver lands in
+		// Phase 1. tse_publish_mode defaults to 'desktop' which makes the
+		// future RemoteApp mode a non-migration when we ship it.
+		`DO $$ BEGIN
+			ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tse_max_sessions_per_host INT DEFAULT 15;
+			ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tse_publish_mode TEXT DEFAULT 'desktop';
+			ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tse_remoteapp_path TEXT DEFAULT '';
+			ALTER TABLE workspace ADD COLUMN IF NOT EXISTS tse_ad_domain TEXT DEFAULT '';
+			ALTER TABLE workspace_session ADD COLUMN IF NOT EXISTS tse_host_id TEXT DEFAULT '';
+			ALTER TABLE workspace_session ADD COLUMN IF NOT EXISTS windows_logon_status TEXT DEFAULT 'starting';
+		EXCEPTION WHEN others THEN NULL; END $$`,
+		// `tse_pool_host` carries the pool members. agent_id is TEXT (not
+		// FK) to dodge ordering issues if a host is rehearsed under a
+		// different agent during cluster moves; we enforce referential
+		// integrity at the application layer instead.
+		`CREATE TABLE IF NOT EXISTS tse_pool_host (
+			id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+			workspace_id TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+			vm_address TEXT NOT NULL,
+			current_sessions INT NOT NULL DEFAULT 0,
+			max_sessions INT NOT NULL DEFAULT 15,
+			state TEXT NOT NULL DEFAULT 'ready',
+			last_heartbeat_at TIMESTAMP WITH TIME ZONE,
+			agent_id TEXT DEFAULT '',
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_tse_pool_host_workspace ON tse_pool_host(workspace_id, state)`,
+		// `windows_account` holds the per-Oklavier-user Windows credential
+		// pushed to the TSE host by the agent's Phase 1 New-LocalUser
+		// flow. The password is encrypted at rest with DB_ENCRYPTION_KEY
+		// (AES-GCM, same helper as server_password) — stored as TEXT
+		// rather than BYTEA so a future ALTER COLUMN to switch to a KMS
+		// reference doesn't churn the storage shape.
+		`CREATE TABLE IF NOT EXISTS windows_account (
+			id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+			oklavier_user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+			tse_workspace_id TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+			ad_username TEXT NOT NULL,
+			password_encrypted TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+			disabled_at TIMESTAMP WITH TIME ZONE,
+			UNIQUE (oklavier_user_id, tse_workspace_id)
+		)`,
 		// JWT auth: refresh token table
 		`CREATE TABLE IF NOT EXISTS refresh_token (
 			jti TEXT PRIMARY KEY,
@@ -915,6 +960,11 @@ func main() {
 	// returned file embeds an rdpgw access token + smart card / USB
 	// redirection flags. The browser viewer (guacd) does NOT use this.
 	authenticated.Get("/sessions/:sessionId/rdp", sessionHandler.GetSessionRDPFile)
+
+	// TSE multi-user (issue #46) — Phase 0: read-only capacity snapshot
+	// for tse_pool workspaces. Returns zeros until Phase 1 ships the
+	// agent driver that registers hosts.
+	authenticated.Get("/workspaces/:id/tse/capacity", sessionHandler.GetTSECapacity)
 
 	// Desktop OAuth broker — Oklavier-as-the-OAuth-provider for the
 	// native desktop client. The authorize endpoint requires the
