@@ -26,7 +26,6 @@ package tse
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -80,12 +79,22 @@ func New(controlPlane, token string, client *http.Client) *Driver {
 	if len(hosts) == 0 {
 		return nil
 	}
+	// Probe selection: `winrm` lights up the real qwinsta-based count
+	// in tse_winrm.go; anything else (or unset) keeps the stub. The
+	// stub is the safe default — without it a misconfigured agent
+	// would tombstone every host on first boot when WinRM creds are
+	// missing.
+	probeFn := ProbeStub
+	if strings.EqualFold(os.Getenv("OKLAVIER_TSE_PROBE"), "winrm") {
+		probeFn = ProbeWinRM
+		log.Printf("[TSE] probe=winrm — using qwinsta over WinRM (requires OKLAVIER_TSE_WINRM_USER + OKLAVIER_TSE_WINRM_PASSWORD)")
+	}
 	return &Driver{
 		controlPlane: controlPlane,
 		token:        token,
 		httpClient:   client,
 		hosts:        hosts,
-		probe:        ProbeStub,
+		probe:        probeFn,
 	}
 }
 
@@ -151,10 +160,4 @@ func (d *Driver) beat(h Host) {
 // tse_winrm.go on Phase 1.1).
 func ProbeStub(_ Host) (int, error) {
 	return 0, nil
-}
-
-// pingableProbe is a small helper future Phase 1.1 work will replace.
-// Documented here so the upgrade path is explicit. Not used.
-var _ = func(h Host) (int, error) {
-	return 0, fmt.Errorf("WinRM probe not wired yet — see Phase 1.1")
 }
