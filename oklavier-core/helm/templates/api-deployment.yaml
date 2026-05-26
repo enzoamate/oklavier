@@ -104,6 +104,13 @@ spec:
             {{- end }}
             - name: VALKEY_URL
               value: "oklavier-valkey:6379"
+            # Public-facing frontend URL — drives the redirect_uri the
+            # API sends to the OIDC IdP and the post-callback redirect.
+            # Without it the API falls back to localhost:3001 (the dev
+            # default) and Keycloak/Authentik refuses the auth flow
+            # with "Invalid parameter: redirect_uri".
+            - name: FRONTEND_URL
+              value: {{ required "front.publicURL is required (e.g. https://oklavier.example.com) for OIDC + cookie auth to work end-to-end" .Values.front.publicURL | quote }}
             {{- if .Values.oidc.allowPrivateIssuer }}
             # Opt-in for on-prem operators whose Keycloak / OIDC issuer
             # resolves to a private RFC1918 IP via split-horizon DNS.
