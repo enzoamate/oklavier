@@ -113,6 +113,7 @@ jobs:
             --set encryptionKey=ci-smoke-encryption-key-min-32cha \
             --set database.password=cismokedbpwd1234567890 \
             --set admin.password=cismokeadminpwd \
+            --set front.publicURL=https://test.example.com \
             --set agent.name=ci-smoke --set agent.token=ci-smoke \
             --set agent.controlPlane=https://test.example.com \
             --set agent.jwtSecret=ci-smoke-jwt-secret-min-32chars-aaaa \
