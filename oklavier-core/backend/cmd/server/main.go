@@ -741,6 +741,11 @@ func main() {
 	// for new versions on startup. Proxies the operator's pinned
 	// Tauri-format JSON (signed Ed25519 per platform).
 	api.Get("/desktop/update.json", handlers.GetDesktopUpdateManifest)
+	// Lazy-cached desktop binary download (issue: offline-friendly).
+	// First hit fetches from GH releases, subsequent hits served from
+	// the local PVC. Operator can pin a specific version via helm
+	// `desktop.version=0.1.1`, default is auto-discover latest.
+	api.Get("/desktop/download/:file", handlers.GetDesktopBinary)
 
 	// OIDC handler
 	oidcHandler := &handlers.OIDCHandler{DB: database, SecureCookie: secureCookie, FrontendURL: frontendURL}

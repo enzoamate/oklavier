@@ -47,9 +47,14 @@ function WindowsIcon({ className }: { className?: string }) {
   );
 }
 
+// The frontend now points at the local Oklavier API by default —
+// the backend lazy-caches binaries on its PVC so users on
+// air-gapped / restricted-egress clusters can still download. The
+// env var override stays for the rare op who wants to bypass the
+// proxy and link straight to GitHub releases.
 const BASE =
   process.env.NEXT_PUBLIC_OKLAVIER_DESKTOP_BASE ||
-  "https://github.com/enzoamate/oklavier/releases/latest/download";
+  "/api/desktop/download";
 
 const ASSETS: Asset[] = [
   {

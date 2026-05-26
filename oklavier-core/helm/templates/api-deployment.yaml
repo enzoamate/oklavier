@@ -111,6 +111,15 @@ spec:
             # with "Invalid parameter: redirect_uri".
             - name: FRONTEND_URL
               value: {{ required "front.publicURL is required (e.g. https://oklavier.example.com) for OIDC + cookie auth to work end-to-end" .Values.front.publicURL | quote }}
+            {{- if .Values.desktop.version }}
+            # Pin a specific desktop release. Empty = auto-discover
+            # the highest desktop-v* on GitHub via the releases API
+            # (cached 1h server-side). Pin when you want to control
+            # the rollout cadence — `helm upgrade --set desktop.version=0.1.2`
+            # invalidates the cache and pulls the new binary.
+            - name: OKLAVIER_DESKTOP_VERSION
+              value: {{ .Values.desktop.version | quote }}
+            {{- end }}
             {{- if .Values.oidc.allowPrivateIssuer }}
             # Opt-in for on-prem operators whose Keycloak / OIDC issuer
             # resolves to a private RFC1918 IP via split-horizon DNS.
@@ -130,12 +139,16 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
-          {{- if .Values.mtls.enabled }}
           volumeMounts:
+            {{- if .Values.mtls.enabled }}
             - name: mtls
               mountPath: /mtls
               readOnly: true
-          {{- end }}
+            {{- end }}
+            {{- if .Values.desktop.binaryCache.enabled }}
+            - name: desktop-binaries
+              mountPath: /var/lib/oklavier/desktop-binaries
+            {{- end }}
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
           livenessProbe:
@@ -150,11 +163,18 @@ spec:
               port: 8080
             initialDelaySeconds: 3
             periodSeconds: 10
-      {{- if .Values.mtls.enabled }}
+      {{- if or .Values.mtls.enabled .Values.desktop.binaryCache.enabled }}
       volumes:
+        {{- if .Values.mtls.enabled }}
         - name: mtls
           secret:
             secretName: {{ required "mtls.secretName must be set when mtls.enabled" .Values.mtls.secretName }}
+        {{- end }}
+        {{- if .Values.desktop.binaryCache.enabled }}
+        - name: desktop-binaries
+          persistentVolumeClaim:
+            claimName: oklavier-desktop-binaries
+        {{- end }}
       {{- end }}
 ---
 apiVersion: v1

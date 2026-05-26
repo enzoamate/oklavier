@@ -22,6 +22,7 @@ var internalOnlyPublicPrefixes = []string{
 	"/api/login_settings",      // public branding
 	"/api/branding",            // public branding
 	"/api/desktop/update.json", // desktop auto-update manifest, hit pre-login
+	"/api/desktop/download/",   // lazy-cached binaries, served pre-login + by the Tauri auto-updater
 }
 
 // InternalOnly validates that the request comes from the Next.js proxy

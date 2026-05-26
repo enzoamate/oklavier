@@ -12,6 +12,7 @@ const publicPaths = [
   "/api/lang",
   "/api/branding",
   "/api/desktop/update.json", // auto-update manifest, hit pre-login by the Tauri client
+  "/api/desktop/download/",   // lazy-cached binaries, hit by browser AND Tauri auto-updater
 ];
 
 const STATIC_EXT_RE = /\.(png|jpg|jpeg|gif|svg|ico|webp|avif|css|js|map|woff|woff2|ttf|otf|txt|xml)$/i;

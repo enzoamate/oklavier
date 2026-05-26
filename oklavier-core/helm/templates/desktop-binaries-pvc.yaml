@@ -1,0 +1,35 @@
+{{- if .Values.desktop.binaryCache.enabled }}
+# Lazy-cache PVC for desktop client binaries served by
+# GET /api/desktop/download/<file>. First hit on a binary fetches it
+# from GitHub releases and stores it here; subsequent users get it
+# from this volume without needing egress.
+#
+# Operators in fully-air-gapped clusters can pre-warm by `kubectl cp`-ing
+# the .msi/.dmg/.deb/.AppImage straight into the PVC under
+# /var/lib/oklavier/desktop-binaries/<version>/ — the API handler
+# recognises an existing file as a cache hit.
+#
+# RWO is fine even with multiple API replicas because the cache is
+# read-mostly (one fetch, N reads) and the API uses tmp+rename for
+# atomic writes — a brief contention window is harmless.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: oklavier-desktop-binaries
+  namespace: {{ include "oklavier.namespace" . }}
+  labels:
+    {{- include "oklavier.labels" . | nindent 4 }}
+  # Keep the cache across helm uninstall so a fresh install doesn't
+  # re-pay the GH fetch latency for every download click on day 1.
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - {{ .Values.desktop.binaryCache.accessMode | default "ReadWriteOnce" }}
+  resources:
+    requests:
+      storage: {{ .Values.desktop.binaryCache.size | default "500Mi" }}
+  {{- if .Values.desktop.binaryCache.storageClass }}
+  storageClassName: {{ .Values.desktop.binaryCache.storageClass | quote }}
+  {{- end }}
+{{- end }}

@@ -72,6 +72,19 @@ rdpgw:
 desktop:
   # e.g. "https://github.com/enzoamate/oklavier/releases/download/desktop-v0.2.0/latest.json"
   manifestUrl: ""
+  # Pin a specific desktop release for /api/desktop/download/<file>.
+  # Empty = the API auto-discovers the highest `desktop-v*` release
+  # on GitHub via the releases API (cached 1h). Set explicitly when
+  # you want to control rollout cadence and reduce egress traffic.
+  version: ""
+  # Lazy cache of the binaries served by /api/desktop/download.
+  # First hit on a binary fetches from GitHub and persists here;
+  # subsequent users get it from the PVC without egress.
+  binaryCache:
+    enabled: true
+    size: 500Mi
+    storageClass: ""
+    accessMode: ReadWriteOnce
   resources:
     requests:
       cpu: 50m
