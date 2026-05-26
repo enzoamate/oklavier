@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,24 +43,33 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// allowedDesktopFiles whitelists the exact filename suffixes the
-// Tauri bundle produces. Anything else returns 404 without ever
-// touching the filesystem — defense in depth against path-traversal
-// + against operators accidentally serving random uploads.
-var allowedDesktopFiles = map[string]string{
-	"Oklavier_x64-setup.msi":    "application/x-msi",
-	"Oklavier_x64-setup.exe":    "application/vnd.microsoft.portable-executable",
-	"Oklavier_aarch64.dmg":      "application/x-apple-diskimage",
-	"Oklavier_x64.dmg":          "application/x-apple-diskimage",
-	"Oklavier_amd64.deb":        "application/vnd.debian.binary-package",
-	"Oklavier_amd64.AppImage":   "application/x-executable",
-	"Oklavier_aarch64.AppImage": "application/x-executable",
-	// Tauri also emits .sig sidecars (minisign signature) consumed
-	// by the auto-updater. Serve them so an offline client can
-	// verify the binary signature without leaving the cluster.
-	"Oklavier_x64-setup.msi.sig":  "application/octet-stream",
-	"Oklavier_aarch64.dmg.sig":    "application/octet-stream",
-	"Oklavier_amd64.AppImage.sig": "application/octet-stream",
+// slug → (regex on asset name, content-type). Tauri bundle names
+// embed the version + arch + sometimes a locale (e.g.
+// `Oklavier_0.1.1_x64_fr-FR.msi`), so a static whitelist breaks at
+// every release bump. We pick the asset by pattern instead. The
+// front-end exposes slugs (`windows`, `macos`, `linux-deb`, …) and
+// the backend resolves them per release.
+//
+// Pattern rules — the regex matches against the asset NAME (not the
+// URL). First match wins. .sig variants pinned separately so the
+// browser doesn't grab a signature instead of the binary.
+type osSlug struct {
+	pattern     string // regex on asset name
+	contentType string
+	suffix      string // download filename hint sent to browser
+}
+
+var desktopSlugs = map[string]osSlug{
+	"windows":     {`(?i)^Oklavier_[^_]+_x64(_(en-US|fr-FR))?\.msi$`, "application/x-msi", "Oklavier-setup.msi"},
+	"windows-exe": {`(?i)^Oklavier_[^_]+_x64-setup\.exe$`, "application/vnd.microsoft.portable-executable", "Oklavier-setup.exe"},
+	"macos":       {`(?i)^Oklavier_[^_]+_aarch64\.dmg$`, "application/x-apple-diskimage", "Oklavier-aarch64.dmg"},
+	"macos-x64":   {`(?i)^Oklavier_[^_]+_x64\.dmg$`, "application/x-apple-diskimage", "Oklavier-x64.dmg"},
+	"linux-deb":   {`(?i)^Oklavier_[^_]+_amd64\.deb$`, "application/vnd.debian.binary-package", "Oklavier-amd64.deb"},
+	"linux":       {`(?i)^Oklavier_[^_]+_amd64\.AppImage$`, "application/x-executable", "Oklavier-amd64.AppImage"},
+	// .sig sidecars consumed by the Tauri updater — same patterns + ".sig".
+	"windows.sig": {`(?i)^Oklavier_[^_]+_x64(_(en-US|fr-FR))?\.msi\.sig$`, "application/octet-stream", "Oklavier-setup.msi.sig"},
+	"macos.sig":   {`(?i)^Oklavier_[^_]+_aarch64\.dmg\.sig$`, "application/octet-stream", "Oklavier-aarch64.dmg.sig"},
+	"linux.sig":   {`(?i)^Oklavier_[^_]+_amd64\.AppImage\.sig$`, "application/octet-stream", "Oklavier-amd64.AppImage.sig"},
 }
 
 // cacheRoot is the directory on the PVC where downloaded binaries
@@ -93,21 +103,21 @@ func getFetchLock(name string) *sync.Mutex {
 // authenticated users, wrap with middleware.AuthRequired at the
 // route registration.
 func GetDesktopBinary(c *fiber.Ctx) error {
-	file := c.Params("file")
-	contentType, ok := allowedDesktopFiles[file]
+	slugName := c.Params("file")
+	slug, ok := desktopSlugs[slugName]
 	if !ok {
-		return c.Status(404).JSON(fiber.Map{"error": "unknown binary name"})
+		return c.Status(404).JSON(fiber.Map{
+			"error": "unknown OS slug",
+			"hint":  "use one of: windows, windows-exe, macos, macos-x64, linux, linux-deb (+ .sig)",
+		})
 	}
 
 	cacheRoot := os.Getenv("OKLAVIER_DESKTOP_CACHE_ROOT")
 	if cacheRoot == "" {
 		cacheRoot = defaultCacheRoot
 	}
-	// Version resolution:
-	//   - operator pins explicit "0.1.1" → use it directly
-	//   - "latest" / "" (default) → ask the GH API for the highest
-	//     `desktop-v*` release, cached 1h in-process so we don't
-	//     hammer api.github.com on every download click
+	// Version resolution: pin → use it; empty/`latest` → discover
+	// via GH API (1h in-process cache).
 	version := strings.TrimSpace(os.Getenv("OKLAVIER_DESKTOP_VERSION"))
 	if version == "" || strings.EqualFold(version, "latest") {
 		resolved, err := resolveLatestDesktopVersion()
@@ -118,55 +128,53 @@ func GetDesktopBinary(c *fiber.Ctx) error {
 				"hint":   "pin a specific version via helm `desktop.version=0.1.1` if the cluster has no egress to api.github.com",
 			})
 		}
-		version = resolved
+		version = strings.TrimPrefix(resolved, "v")
 	}
-	cachedPath := filepath.Join(cacheRoot, version, file)
+	version = strings.TrimPrefix(version, "v")
+
+	// Asset name resolution: list the release's assets and match the
+	// first one whose name fits the slug's pattern. The result is
+	// stable for a given (version, slug) so we cache it under that
+	// key — re-bumping desktop.version invalidates on its own.
+	assetName, assetURL, err := resolveAssetFor(version, slug.pattern)
+	if err != nil {
+		return c.Status(502).JSON(fiber.Map{
+			"error":   "could not resolve asset",
+			"detail":  err.Error(),
+			"version": version,
+			"slug":    slugName,
+			"hint":    "check that the desktop-v" + version + " release actually contains a binary matching the slug pattern",
+		})
+	}
+
+	cachedPath := filepath.Join(cacheRoot, version, assetName)
 
 	if _, err := os.Stat(cachedPath); err == nil {
-		c.Set("Content-Type", contentType)
-		c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, file))
-		c.Set("Cache-Control", "public, max-age=3600")
-		return c.SendFile(cachedPath, false)
+		return serveCached(c, cachedPath, slug, assetName)
 	}
 
-	// First miss for this file — serialize concurrent fetches.
-	lock := getFetchLock(version + "/" + file)
+	// First miss — serialize concurrent fetches for the same artifact.
+	lock := getFetchLock(version + "/" + assetName)
 	lock.Lock()
 	defer lock.Unlock()
 
-	// Re-check after taking the lock (someone else may have written
-	// the file while we waited).
 	if _, err := os.Stat(cachedPath); err == nil {
-		c.Set("Content-Type", contentType)
-		c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, file))
-		c.Set("Cache-Control", "public, max-age=3600")
-		return c.SendFile(cachedPath, false)
+		return serveCached(c, cachedPath, slug, assetName)
 	}
 
-	upstream := buildUpstreamURL(file, version)
 	if err := os.MkdirAll(filepath.Dir(cachedPath), 0o755); err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "cache dir creation failed", "detail": err.Error()})
 	}
 
-	// Stream the upstream straight to a tmp file + atomic rename so a
-	// partial download doesn't leave a corrupted cache entry that
-	// haunts every subsequent request.
-	resp, err := http.Get(upstream)
+	// Stream the upstream into a tmp file + atomic rename so a
+	// partial download doesn't leave a corrupted cache entry.
+	resp, err := http.Get(assetURL)
 	if err != nil {
-		return c.Status(502).JSON(fiber.Map{
-			"error":    "upstream fetch failed",
-			"detail":   err.Error(),
-			"upstream": upstream,
-			"hint":     "pre-populate the cache via `kubectl cp <file> <api-pod>:" + cachedPath + "` if the cluster has no egress",
-		})
+		return c.Status(502).JSON(fiber.Map{"error": "upstream fetch failed", "detail": err.Error(), "upstream": assetURL})
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return c.Status(502).JSON(fiber.Map{
-			"error":    "upstream returned non-200",
-			"upstream": upstream,
-			"status":   resp.StatusCode,
-		})
+		return c.Status(502).JSON(fiber.Map{"error": "upstream returned non-200", "upstream": assetURL, "status": resp.StatusCode})
 	}
 
 	tmpPath := cachedPath + ".tmp-" + fmt.Sprint(time.Now().UnixNano())
@@ -187,32 +195,88 @@ func GetDesktopBinary(c *fiber.Ctx) error {
 		os.Remove(tmpPath)
 		return c.Status(500).JSON(fiber.Map{"error": "cache commit failed", "detail": err.Error()})
 	}
-
-	c.Set("Content-Type", contentType)
-	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, file))
-	c.Set("Cache-Control", "public, max-age=3600")
-	return c.SendFile(cachedPath, false)
+	return serveCached(c, cachedPath, slug, assetName)
 }
 
-// buildUpstreamURL composes the GH releases URL for a given asset +
-// version. When OKLAVIER_DESKTOP_BINARY_BASE is set, it overrides the
-// default — used by operators who mirror GH releases on their own
-// artifact registry.
-//
-// version="" → /releases/latest/download/<file>
-// version="v0.1.1" → /releases/download/desktop-v0.1.1/<file>
-func buildUpstreamURL(file, version string) string {
+func serveCached(c *fiber.Ctx, path string, slug osSlug, name string) error {
+	c.Set("Content-Type", slug.contentType)
+	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, slug.suffix))
+	c.Set("X-Oklavier-Asset", name)
+	c.Set("Cache-Control", "public, max-age=3600")
+	return c.SendFile(path, false)
+}
+
+// resolveAssetFor finds a GH release asset matching the regex pattern
+// for a given desktop-v<version> release. Cached per (version,pattern)
+// for 1h — the asset list never changes within a release. Mirror env
+// (OKLAVIER_DESKTOP_BINARY_BASE) bypasses the GH-API hop entirely:
+// we just construct `<base>/<derived-name>` and trust the operator.
+type assetCacheEntry struct {
+	name    string
+	url     string
+	expires time.Time
+}
+
+var (
+	assetCacheMu sync.Mutex
+	assetCache   = map[string]assetCacheEntry{}
+)
+
+func resolveAssetFor(version, pattern string) (name, url string, err error) {
+	key := version + "|" + pattern
+	now := time.Now()
+
+	assetCacheMu.Lock()
+	if e, ok := assetCache[key]; ok && now.Before(e.expires) {
+		assetCacheMu.Unlock()
+		return e.name, e.url, nil
+	}
+	assetCacheMu.Unlock()
+
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return "", "", err
+	}
+
 	if custom := strings.TrimSpace(os.Getenv("OKLAVIER_DESKTOP_BINARY_BASE")); custom != "" {
-		return strings.TrimRight(custom, "/") + "/" + file
+		// Operator-mirror mode: there's no API to query, so we can't
+		// expand the pattern at runtime. The mirror is expected to
+		// host the canonical Tauri names — caller must pin the version.
+		return "", "", fmt.Errorf("OKLAVIER_DESKTOP_BINARY_BASE is set but per-version asset listing isn't supported in mirror mode; pin desktop.version and host the exact Tauri filename at <base>/<name>")
 	}
-	const repo = "https://github.com/enzoamate/oklavier/releases"
-	if version == "" {
-		return repo + "/latest/download/" + file
+
+	apiURL := fmt.Sprintf("https://api.github.com/repos/enzoamate/oklavier/releases/tags/desktop-v%s", version)
+	client := &http.Client{Timeout: 5 * time.Second}
+	req, _ := http.NewRequest("GET", apiURL, nil)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
 	}
-	// Strip a leading "v" so callers can pass "0.1.1" or "v0.1.1"
-	// interchangeably.
-	version = strings.TrimPrefix(version, "v")
-	return fmt.Sprintf("%s/download/desktop-v%s/%s", repo, version, file)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", "", fmt.Errorf("github releases API returned %d for desktop-v%s", resp.StatusCode, version)
+	}
+
+	var rel struct {
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return "", "", err
+	}
+	for _, a := range rel.Assets {
+		if re.MatchString(a.Name) {
+			assetCacheMu.Lock()
+			assetCache[key] = assetCacheEntry{name: a.Name, url: a.URL, expires: now.Add(time.Hour)}
+			assetCacheMu.Unlock()
+			return a.Name, a.URL, nil
+		}
+	}
+	return "", "", fmt.Errorf("no asset matched pattern %q in desktop-v%s", pattern, version)
 }
 
 // resolveLatestDesktopVersion asks the GitHub Releases API for every

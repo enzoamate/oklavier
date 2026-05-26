@@ -56,13 +56,16 @@ const BASE =
   process.env.NEXT_PUBLIC_OKLAVIER_DESKTOP_BASE ||
   "/api/desktop/download";
 
+// OS slugs match the backend's desktopSlugs map. The backend
+// resolves them to the actual Tauri-bundle asset name at each
+// release — the URL stays stable across version bumps.
 const ASSETS: Asset[] = [
   {
     os: "windows",
     label: "Windows 10 / 11",
     ext: "MSI 64-bit",
     Icon: WindowsIcon,
-    href: `${BASE}/Oklavier_x64-setup.msi`,
+    href: `${BASE}/windows`,
     hint: "Signature SmartScreen en cours de réputation",
   },
   {
@@ -70,16 +73,16 @@ const ASSETS: Asset[] = [
     label: "macOS 12+",
     ext: "DMG Apple Silicon",
     Icon: Apple,
-    href: `${BASE}/Oklavier_aarch64.dmg`,
+    href: `${BASE}/macos`,
     hint: "Compatible Intel via Rosetta",
   },
   {
     os: "linux",
     label: "Linux",
-    ext: "DEB / AppImage",
+    ext: "DEB",
     Icon: Linux,
-    href: `${BASE}/Oklavier_amd64.deb`,
-    hint: "Ubuntu 22.04+, Fedora 38+",
+    href: `${BASE}/linux-deb`,
+    hint: "Ubuntu 22.04+, Debian 12+",
   },
 ];
 
