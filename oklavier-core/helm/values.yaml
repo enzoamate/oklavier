@@ -80,6 +80,13 @@ desktop:
       cpu: 500m
       memory: 256Mi
 
+# OIDC / federated login options. The default-off allowPrivateIssuer
+# protects public deployments against SSRF; on-prem operators whose
+# Keycloak resolves to a private RFC1918 IP via split-horizon DNS
+# turn it on explicitly.
+oidc:
+  allowPrivateIssuer: false
+
 # Frontend (Next.js) - pure UI + proxy, no DB access
 front:
   image:

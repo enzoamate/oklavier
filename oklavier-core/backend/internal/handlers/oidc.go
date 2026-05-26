@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -29,6 +30,14 @@ import (
 // returned address is checked.
 func safeOutboundClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	// On-premise operators run Keycloak / OIDC IdP behind their own
+	// internal DNS — login.foo.com resolves to a private RFC1918 IP
+	// via split-horizon. The strict block here is anti-SSRF; flipping
+	// it off requires explicit operator consent via env so a public
+	// SaaS deployment can't drift into accepting private targets by
+	// accident. Refused values (anything other than "true") keep the
+	// default-secure behavior.
+	allowPrivate := os.Getenv("OKLAVIER_OIDC_ALLOW_PRIVATE_ISSUER") == "true"
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
@@ -41,9 +50,11 @@ func safeOutboundClient(timeout time.Duration) *http.Client {
 				if err != nil {
 					return nil, err
 				}
-				for _, ip := range ips {
-					if isPrivateOrSpecialIP(ip.IP) {
-						return nil, fmt.Errorf("blocked request to private/special IP %s", ip.IP)
+				if !allowPrivate {
+					for _, ip := range ips {
+						if isPrivateOrSpecialIP(ip.IP) {
+							return nil, fmt.Errorf("blocked request to private/special IP %s (set OKLAVIER_OIDC_ALLOW_PRIVATE_ISSUER=true to allow)", ip.IP)
+						}
 					}
 				}
 				// Use the first acceptable IP explicitly so the dial cannot

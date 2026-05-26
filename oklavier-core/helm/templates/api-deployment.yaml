@@ -104,6 +104,13 @@ spec:
             {{- end }}
             - name: VALKEY_URL
               value: "oklavier-valkey:6379"
+            {{- if .Values.oidc.allowPrivateIssuer }}
+            # Opt-in for on-prem operators whose Keycloak / OIDC issuer
+            # resolves to a private RFC1918 IP via split-horizon DNS.
+            # Default OFF is the SSRF-safe stance for public deployments.
+            - name: OKLAVIER_OIDC_ALLOW_PRIVATE_ISSUER
+              value: "true"
+            {{- end }}
             {{- if .Values.mtls.enabled }}
             - name: MTLS_CERT_FILE
               value: /mtls/tls.crt
