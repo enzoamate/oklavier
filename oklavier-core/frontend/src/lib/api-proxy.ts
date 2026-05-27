@@ -34,6 +34,15 @@ async function getForwardHeaders(): Promise<Record<string, string>> {
   if (origin) h["Origin"] = origin;
   h["Sec-Fetch-Site"] = "same-origin";
 
+  // Forward the client's WAN IP. Without this, every Go handler that
+  // reads c.IP() sees the Next.js pod's internal address (or nothing
+  // at all when the chain spans multiple hops) — breaking audit
+  // logging, rate limiting, and rdpgw VerifyClientIp checks.
+  const xff = headerStore.get("x-forwarded-for");
+  if (xff) h["X-Forwarded-For"] = xff;
+  const xri = headerStore.get("x-real-ip");
+  if (xri) h["X-Real-IP"] = xri;
+
   return h;
 }
 

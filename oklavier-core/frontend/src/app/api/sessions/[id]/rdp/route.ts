@@ -29,6 +29,16 @@ export async function GET(
   if (auth) fwd["Authorization"] = auth;
   const access = cookieStore.get("oklavier_access")?.value;
   if (access) fwd["Cookie"] = `oklavier_access=${access}`;
+  // Forward the client's real WAN IP via X-Forwarded-For. The Go API
+  // embeds c.IP() into the PAA token's `clientIp` claim, and rdpgw's
+  // `VerifyClientIp: true` rejects the tunnel handshake if it
+  // doesn't match the source IP of mstsc. Without this forward, the
+  // PAA ends up with an empty clientIp and the user gets
+  // "Un problème s'est produit lors de la connexion à la ressource".
+  const xff = headerStore.get("x-forwarded-for");
+  if (xff) fwd["X-Forwarded-For"] = xff;
+  const xri = headerStore.get("x-real-ip");
+  if (xri) fwd["X-Real-IP"] = xri;
 
   if (!access && !auth) {
     return NextResponse.json({ error_message: "Not authenticated" }, { status: 401 });
