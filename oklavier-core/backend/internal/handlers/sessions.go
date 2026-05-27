@@ -1143,10 +1143,17 @@ func (h *SessionHandler) GetSessionRDPFile(c *fiber.Ctx) error {
 			log.Printf("GetSessionRDPFile: GetAgentGatewayInfo(%s) failed: %v — using legacy env", session.AgentID, err)
 		}
 	}
+	// Fiber's c.IP() returns the raw X-Forwarded-For header on multi-hop
+	// deployments — e.g. "85.31.218.24, 172.18.65.50, 172.31.80.1".
+	// rdpgw's `VerifyClientIp: true` does a literal string compare
+	// against the source IP of the mstsc tunnel handshake, so we have
+	// to strip the chain down to JUST the leftmost (real client) IP
+	// before stuffing it into the PAA claim.
+	clientIP := strings.TrimSpace(strings.SplitN(c.IP(), ",", 2)[0])
 	gatewayHost, gatewayToken, gatewayMode := resolveGateway(
 		gwInfo,
 		strings.TrimSpace(os.Getenv("OKLAVIER_RDPGW_HOST")),
-		authUserID, vmHostPort, c.IP(),
+		authUserID, vmHostPort, clientIP,
 	)
 
 	// TODO: per-workspace template config is the right long-term home for
