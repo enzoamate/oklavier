@@ -39,7 +39,7 @@ due-diligence) so intentional trade-offs aren't flagged as bugs.
 
 ### Threat model
 
-- **Primary asset**: notarial / regulated workspaces (Windows VMs) and
+- **Primary asset**: regulated / business workspaces (Windows VMs) and
   the data they hold.
 - **Out of scope**: physical access to operator hardware, full Kubernetes
   cluster compromise, DDoS exhaustion of the LoadBalancer.

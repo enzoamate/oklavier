@@ -50,7 +50,7 @@ func GetDesktopUpdateManifest(c *fiber.Ctx) error {
 	}
 
 	// Cache the upstream body for 5 min — Tauri clients poll on
-	// every app start, and a busy notarial firm might launch the
+	// every app start, and a busy operator might launch the
 	// desktop hundreds of times a day across staff.
 	manifestCacheMu.RLock()
 	if manifestCachedSource == src && time.Now().Before(manifestCachedExpires) {

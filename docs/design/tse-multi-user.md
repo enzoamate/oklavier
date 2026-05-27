@@ -12,8 +12,8 @@ opens their own Windows session via RDP on the same host, with their own
 profile, desktop, and registry hive.
 
 Use cases:
-- Études d'avocats: 10-15 collaborators sharing a single billing/document VM.
-- Notarial firms: clercs + notaires accessing Septeo / Genapi from a pool.
+- Small/mid teams: 10-15 collaborators sharing a single billing/document VM.
+- Pro-services firms: staff accessing a vertical business app from a pool.
 - Backoffice: AS400 / mainframe terminal apps published as RemoteApp.
 
 ## 2. Non-goals

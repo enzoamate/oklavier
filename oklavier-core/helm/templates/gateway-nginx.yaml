@@ -48,8 +48,8 @@ data:
       }
 
       # Preserve X-Forwarded-Proto from the upstream proxy chain. The
-      # cluster-edge ingress (Septeo nginx, Cloudflare, ingress-nginx,
-      # etc.) terminates TLS and stamps `X-Forwarded-Proto: https`; we
+      # cluster-edge ingress (Cloudflare, ingress-nginx, an external
+      # nginx, etc.) terminates TLS and stamps `X-Forwarded-Proto: https`; we
       # MUST forward that value as-is. Using `$scheme` like in a typical
       # nginx example would overwrite it with "http" (this gateway pod
       # listens plain HTTP internally) and break the Next.js CSRF guard
