@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.4.0](https://github.com/enzoamate/oklavier/compare/v1.3.0...v1.4.0) (2026-05-27)
+
+
+### Features
+
+* **api:** lazy-cache desktop client binaries on local PVC ([4cd1c8b](https://github.com/enzoamate/oklavier/commit/4cd1c8b10db6d47870e052dce5165c4e4e1e4830))
+
+
+### Bug Fixes
+
+* **api:** OIDC allow-private-issuer opt-out for on-prem split-DNS ([8049634](https://github.com/enzoamate/oklavier/commit/804963403da145b0532b35844689ad5b04e6a4c6))
+* **api:** resolve desktop binary by slug+pattern, not filename ([7257287](https://github.com/enzoamate/oklavier/commit/7257287bb4c28442ac55182fc1af579a0efcbbf2))
+* **api:** strip XFF chain to leftmost IP for PAA clientIp claim ([2a82396](https://github.com/enzoamate/oklavier/commit/2a82396f0b3922db21f6602f194a0e639d78cc22))
+* **bff:** forward X-Forwarded-For so c.IP() resolves the real WAN IP ([faf19d1](https://github.com/enzoamate/oklavier/commit/faf19d1908cc5256e4bace24d44bd3b7eabedc68))
+* **helm:** preserve upstream X-Forwarded-Proto on the gateway nginx ([421420a](https://github.com/enzoamate/oklavier/commit/421420a5b2004c8beb46c9bbfcca973755b96f3f))
+* **helm:** wire FRONTEND_URL on api-deployment ([93efabb](https://github.com/enzoamate/oklavier/commit/93efabb37df5eb3e3fd074e731e3bb1a34f7959a))
+
 ## [1.3.0](https://github.com/enzoamate/oklavier/compare/v1.2.0...v1.3.0) (2026-05-25)
 
 
