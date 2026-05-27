@@ -47,6 +47,20 @@ data:
         ''      close;
       }
 
+      # Preserve X-Forwarded-Proto from the upstream proxy chain. The
+      # cluster-edge ingress (Septeo nginx, Cloudflare, ingress-nginx,
+      # etc.) terminates TLS and stamps `X-Forwarded-Proto: https`; we
+      # MUST forward that value as-is. Using `$scheme` like in a typical
+      # nginx example would overwrite it with "http" (this gateway pod
+      # listens plain HTTP internally) and break the Next.js CSRF guard
+      # because Origin (https://) wouldn't match the computed
+      # expected-from-host (http://). Fall back to $scheme only when
+      # the upstream didn't set the header at all (direct hit).
+      map $http_x_forwarded_proto $forwarded_proto {
+        default $http_x_forwarded_proto;
+        ''      $scheme;
+      }
+
       # Service-discovery via the cluster DNS — upstream blocks resolve
       # the Service name at worker start, which is fine for these stable
       # in-namespace services.
@@ -89,7 +103,7 @@ data:
           proxy_set_header Host $host;
           proxy_set_header X-Real-IP $remote_addr;
           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_set_header X-Forwarded-Proto $forwarded_proto;
         }
 
         location ^~ /rpc/ {
@@ -124,7 +138,7 @@ data:
           proxy_set_header Cookie $http_cookie;
           proxy_set_header X-Real-IP $remote_addr;
           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_set_header X-Forwarded-Proto $forwarded_proto;
           # Long idle for a chatty-but-quiet pub/sub stream.
           proxy_read_timeout 3600s;
           proxy_send_timeout 3600s;
@@ -143,7 +157,7 @@ data:
           proxy_set_header Host $host;
           proxy_set_header X-Real-IP $remote_addr;
           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_set_header X-Forwarded-Proto $forwarded_proto;
         }
       }
     }
