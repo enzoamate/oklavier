@@ -41,7 +41,7 @@
     "typescript": "^5"
   },
   "overrides": {
-    "fast-uri": "^3.1.2",
+    "fast-uri": "^3.1.4",
     "hono": "^4.12.18",
     "ip-address": "^10.1.1",
     "postcss": "$postcss",
